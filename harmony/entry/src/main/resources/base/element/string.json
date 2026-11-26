@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "把手机口述的提示词输入电脑上的 Agent"
+    },
+    {
+      "name": "bluetooth_reason",
+      "value": "用于连接你选择的已配对电脑，通过蓝牙传送听写文字或语音。"
+    },
+    {
+      "name": "nearlink_reason",
+      "value": "用于搜索星闪接收端，向你选择的接收端传送听写文字或录音。"
+    },
+    {
+      "name": "microphone_reason",
+      "value": "用于听写提示词，并将识别文字输入已配对的电脑。"
+    }
+  ]
+}

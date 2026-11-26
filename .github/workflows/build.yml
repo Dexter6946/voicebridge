@@ -1,0 +1,88 @@
+name: Android and macOS checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare Android SDK
+        run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+      - name: Build Android debug APK
+        working-directory: android
+        run: ./gradlew :app:assembleDebug
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: VoiceBridge-Android-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: macos
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: macos/go.mod
+          cache-dependency-path: macos/go.sum
+      - name: Check protocol and build both app bundles
+        run: |
+          go test ./...
+          go run ./cmd/package
+      - name: Start the receiver on macOS and verify pairing
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            arm64) arch=arm64 ;;
+            x86_64) arch=amd64 ;;
+            *) exit 1 ;;
+          esac
+          stage=$(mktemp -d)
+          unzip -q "../dist/VoiceBridge-0.2.1-macos-${arch}.zip" -d "$stage"
+          plist="$stage/VoiceBridge.app/Contents/Info.plist"
+          binary="$stage/VoiceBridge.app/Contents/MacOS/VoiceBridge"
+          plutil -lint "$plist"
+          test -x "$binary"
+          "$binary" -no-open > "$stage/receiver.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          for _ in {1..40}; do
+            if grep -q 'http://127.0.0.1:' "$stage/receiver.log"; then break; fi
+            if ! kill -0 "$pid" 2>/dev/null; then cat "$stage/receiver.log"; exit 1; fi
+            sleep 0.25
+          done
+          panel=$(awk '/http:\/\/127\.0\.0\.1:/{print $NF; exit}' "$stage/receiver.log")
+          test -n "$panel"
+          page=$(curl --fail --silent --show-error "$panel")
+          code=$(printf '%s\n' "$page" | sed -nE 's/.*id="code">([0-9]{6})<.*/\1/p')
+          [[ "$code" =~ ^[0-9]{6}$ ]]
+          port=$(printf '%s\n' "$page" | sed -nE 's@.*<code>http://[0-9.]+:([0-9]+)</code>.*@\1@p')
+          endpoint="http://127.0.0.1:${port:-43821}/v1/status"
+          reply=$(curl --fail --silent --show-error -H "Authorization: Bearer $code" "$endpoint")
+          [[ "$reply" == *'"ok":true'* && "$reply" == *'"supportsTranscription":false'* ]]
+          [[ "$(curl --silent --show-error -o /dev/null -w '%{http_code}' "$endpoint")" == 401 ]]
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: VoiceBridge-macOS
+          path: dist/VoiceBridge-*-macos-*.zip
+          if-no-files-found: error

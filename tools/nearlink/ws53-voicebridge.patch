@@ -1,0 +1,556 @@
+diff --git a/src/application/samples/bt/sle/sle_uart/sle_uart.c b/src/application/samples/bt/sle/sle_uart/sle_uart.c
+index 04f12ad..45d823d 100644
+--- a/src/application/samples/bt/sle/sle_uart/sle_uart.c
++++ b/src/application/samples/bt/sle/sle_uart/sle_uart.c
+@@ -81,54 +81,6 @@ static void sle_uart_server_rx_handler(const void *buffer, uint16_t length, bool
+     }
+ }
+ 
+-/**
+- * @if Eng
+- * @brief Handles an SSAP write request.
+- * @else
+- * @brief 处理 SSAP 写请求。
+- * @endif
+- */
+-static void sle_uart_server_write_cbk(uint8_t server_id,
+-                                      uint16_t conn_id,
+-                                      ssaps_req_write_cb_t *write_cb_para,
+-                                      errcode_t status)
+-{
+-    unused(server_id);
+-    unused(conn_id);
+-    unused(status);
+-
+-    if (write_cb_para->value == NULL || write_cb_para->length == 0) {
+-        return;
+-    }
+-
+-    osal_printk("[sle uart server] recv %d bytes from client: %.*s\r\n", write_cb_para->length, write_cb_para->length,
+-                write_cb_para->value);
+-    /* Forward client data to UART. / 将客户端数据转发到串口。 */
+-    int32_t wr_ret = uapi_uart_write(CONFIG_UART_BUS_ID, write_cb_para->value, write_cb_para->length, 0);
+-    if (wr_ret < 0) {
+-        osal_printk("[sle uart server] uart write fail: 0x%x\r\n", wr_ret);
+-    }
+-}
+-
+-/**
+- * @if Eng
+- * @brief Handles an SSAP read request.
+- * @else
+- * @brief 处理 SSAP 读请求。
+- * @endif
+- */
+-static void sle_uart_server_read_cbk(uint8_t server_id,
+-                                     uint16_t conn_id,
+-                                     ssaps_req_read_cb_t *read_cb_para,
+-                                     errcode_t status)
+-{
+-    unused(server_id);
+-    unused(conn_id);
+-    unused(read_cb_para);
+-    unused(status);
+-    /* Read requests are unused for transparent transmission. / 透传场景不处理读请求。 */
+-}
+-
+ /**
+  * @if Eng
+  * @brief Runs the worker task implemented by \c sle_uart_server_task.
+@@ -183,8 +135,9 @@ static void sle_uart_server_forward(void)
+         if (rx_len == 0) {
+             continue;
+         }
+-        osal_printk("[sle uart server] send notify %d bytes: %.*s\r\n", rx_len, rx_len, rx_buf);
+-        sle_uart_server_send_notification(rx_buf, (uint16_t)rx_len);
++        if (sle_uart_server_send_notification(rx_buf, (uint16_t)rx_len) != ERRCODE_SUCC) {
++            osal_printk("[sle uart server] notification not delivered\r\n");
++        }
+     }
+ }
+ 
+@@ -210,12 +163,14 @@ static void *sle_uart_server_task(const char *arg)
+     /* 2. Configure UART pins. / 2. 配置串口引脚。 */
+     /* 3. Initialize UART. / 3. 初始化串口。 */
+     /* 4. Initialize the SLE server. / 4. 初始化 SLE 服务端。 */
+-    sle_uart_server_init(sle_uart_server_read_cbk, sle_uart_server_write_cbk);
+-    sle_uart_server_adv_init();
++    if (sle_uart_server_init() != ERRCODE_SUCC || sle_uart_server_adv_init() != ERRCODE_SUCC) {
++        osal_printk("[sle uart server] service or advertising initialization failed\r\n");
++        return NULL;
++    }
+     osal_printk("[sle uart server] waiting for connection...\r\n");
+ 
+     /* 5. Register the UART RX callback in ISR context. / 5. 注册在中断上下文执行的串口接收回调。 */
+-    ret = uapi_uart_register_rx_callback(CONFIG_UART_BUS_ID, UART_RX_CONDITION_FULL_OR_SUFFICIENT_DATA_OR_IDLE, 1,
++    ret = uapi_uart_register_rx_callback(CONFIG_UART_BUS_ID, UART_RX_CONDITION_FULL_OR_IDLE, 0,
+                                          sle_uart_server_rx_handler);
+     if (ret != ERRCODE_SUCC) {
+         osal_printk("[sle uart server] register uart rx callback fail: 0x%x\r\n", ret);
+diff --git a/src/application/samples/bt/sle/sle_uart/sle_uart_server/src/sle_uart_server.c b/src/application/samples/bt/sle/sle_uart/sle_uart_server/src/sle_uart_server.c
+index ac3d2be..8c89f95 100644
+--- a/src/application/samples/bt/sle/sle_uart/sle_uart_server/src/sle_uart_server.c
++++ b/src/application/samples/bt/sle/sle_uart/sle_uart_server/src/sle_uart_server.c
+@@ -10,9 +10,11 @@
+  * History: \n
+  * 2024-05-18, Create file. \n
+  */
++#include <string.h>
+ #include "common_def.h"
+ #include "securec.h"
+ #include "soc_osal.h"
++#include "uart.h"
+ #include "sle_errcode.h"
+ #include "sle_device_manager.h"
+ #include "sle_connection_manager.h"
+@@ -20,11 +22,7 @@
+ #include "sle_uart_server_adv.h"
+ #include "sle_uart_server.h"
+ 
+-#define OCTET_BIT_LEN 8
+ #define UUID_LEN_2 2
+-#define UUID_INDEX 14
+-#define BT_INDEX_4 4
+-#define BT_INDEX_0 0
+ 
+ /* Advertising identifier. / 广播标识。 */
+ #define SLE_ADV_HANDLE_DEFAULT 1
+@@ -44,19 +42,26 @@ static uint16_t g_service_handle = 0;
+ /* SLE notification property handle. / SLE 通知属性句柄。 */
+ static uint16_t g_property_handle = 0;
+ 
+-#define UUID_16BIT_LEN 2
+-#define UUID_128BIT_LEN 16
+-
+ #define SLE_UART_SERVER_LOG "[sle uart server]"
+-
+-static uint8_t g_sle_uart_base[] = {0x37, 0xBE, 0xA8, 0x80, 0xFC, 0x70, 0x11, 0xEA,
+-                                    0xB7, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+-
+-/* Callbacks supplied by the application. / 应用层传入的回调。 */
+-static ssaps_read_request_callback g_read_cb = NULL;
+-static ssaps_write_request_callback g_write_cb = NULL;
+-
+-static bool g_connected = false;
++#define VOICEBRIDGE_MTU_MARGIN 8U
++#define VOICEBRIDGE_INITIAL_MTU 23U
++#define VOICEBRIDGE_MAX_FRAGMENT 128U
++
++/* Public SSAP UUID fields take canonical bytes in displayed order. */
++static const sle_uuid_t g_service_uuid = { .len = SLE_UUID_LEN, .uuid = {
++    0x72, 0x36, 0xc0, 0x29, 0x41, 0x33, 0x48, 0xee, 0xab, 0xab, 0x38, 0x5e, 0xbd, 0x8c, 0x79, 0xe8
++} };
++static const sle_uuid_t g_property_uuid = { .len = SLE_UUID_LEN, .uuid = {
++    0x3b, 0x57, 0x78, 0x3f, 0x86, 0x8e, 0x45, 0x28, 0x8c, 0x58, 0xd0, 0x11, 0x3c, 0x73, 0xbe, 0xe3
++} };
++
++static volatile bool g_connected;
++static volatile bool g_has_request;
++static volatile uint16_t g_peer_mtu = VOICEBRIDGE_INITIAL_MTU;
++static volatile uint32_t g_epoch;
++static sle_addr_t g_peer;
++static bool g_owner_set;
++static sle_addr_t g_owner;
+ 
+ /**
+  * @if Eng
+@@ -67,52 +72,7 @@ static bool g_connected = false;
+  */
+ uint16_t sle_uart_server_is_connected(void)
+ {
+-    return g_connected ? 1 : 0;
+-}
+-
+-/**
+- * @if Eng
+- * @brief Encodes a 16-bit value in little-endian order.
+- * @else
+- * @brief 按小端序编码 16 位数值。
+- * @endif
+- */
+-static void encode2byte_little(uint8_t *ptr, uint16_t data)
+-{
+-    *(uint8_t *)(ptr + 1) = (uint8_t)(data >> 0x8);
+-    *(uint8_t *)ptr = (uint8_t)data;
+-}
+-
+-/**
+- * @if Eng
+- * @brief Initializes an SLE UUID with the sample base UUID.
+- * @else
+- * @brief 使用案例基础 UUID 初始化 SLE UUID。
+- * @endif
+- */
+-static void sle_uuid_set_base(sle_uuid_t *out)
+-{
+-    errcode_t ret;
+-    ret = memcpy_s(out->uuid, SLE_UUID_LEN, g_sle_uart_base, SLE_UUID_LEN);
+-    if (ret != EOK) {
+-        out->len = 0;
+-        return;
+-    }
+-    out->len = UUID_LEN_2;
+-}
+-
+-/**
+- * @if Eng
+- * @brief Builds a 16-bit service UUID from the sample base UUID.
+- * @else
+- * @brief 基于案例基础 UUID 构造 16 位服务 UUID。
+- * @endif
+- */
+-static void sle_uuid_setu2(uint16_t u2, sle_uuid_t *out)
+-{
+-    sle_uuid_set_base(out);
+-    out->len = UUID_LEN_2;
+-    encode2byte_little(&out->uuid[UUID_INDEX], u2);
++    return g_connected && g_has_request;
+ }
+ 
+ /**
+@@ -124,8 +84,10 @@ static void sle_uuid_setu2(uint16_t u2, sle_uuid_t *out)
+  */
+ static void ssaps_mtu_changed_cbk(uint8_t server_id, uint16_t conn_id, ssap_exchange_info_t *mtu_size, errcode_t status)
+ {
+-    osal_printk("%s ssaps_mtu_changed_cbk server_id:%x, conn_id:%x, mtu_size:%x, status:%x\r\n", SLE_UART_SERVER_LOG,
+-                server_id, conn_id, mtu_size->mtu_size, status);
++    if (status == ERRCODE_SUCC && mtu_size != NULL && server_id == g_server_id &&
++        g_connected && conn_id == g_sle_conn_hdl && mtu_size->mtu_size > VOICEBRIDGE_MTU_MARGIN) {
++        g_peer_mtu = mtu_size->mtu_size;
++    }
+ }
+ 
+ /**
+@@ -213,16 +175,29 @@ static void ssaps_delete_all_service_cbk(uint8_t server_id, errcode_t status)
+ errcode_t sle_uart_server_send_notification(const uint8_t *data, uint16_t len)
+ {
+     ssaps_ntf_ind_t param = {0};
+-    uint8_t send_buf[len];
+-
++    uint8_t fragment[VOICEBRIDGE_MAX_FRAGMENT];
++    const uint32_t epoch = g_epoch;
++    const uint16_t peer = g_sle_conn_hdl;
+     param.handle = g_property_handle;
+     param.type = SSAP_PROPERTY_TYPE_VALUE;
+-    param.value = send_buf;
+-    param.value_len = len;
+-    if (memcpy_s(send_buf, len, data, len) != EOK) {
+-        return ERRCODE_SLE_FAIL;
++    param.value = fragment;
++    while (len > 0 && sle_uart_server_is_connected() && epoch == g_epoch) {
++        uint16_t capacity = g_peer_mtu - VOICEBRIDGE_MTU_MARGIN;
++        if (capacity > sizeof(fragment)) {
++            capacity = sizeof(fragment);
++        }
++        param.value_len = len < capacity ? len : capacity;
++        if (memcpy_s(fragment, sizeof(fragment), data, param.value_len) != EOK) {
++            return ERRCODE_SLE_FAIL;
++        }
++        errcode_t ret = ssaps_notify_indicate(g_server_id, peer, &param);
++        if (ret != ERRCODE_SUCC) {
++            return ret;
++        }
++        data += param.value_len;
++        len -= param.value_len;
+     }
+-    return ssaps_notify_indicate(g_server_id, g_sle_conn_hdl, &param);
++    return len == 0 ? ERRCODE_SUCC : ERRCODE_SLE_FAIL;
+ }
+ 
+ /**
+@@ -240,14 +215,29 @@ static void sle_uart_server_connect_state_changed_cbk(uint16_t conn_id,
+ {
+     osal_printk("%s connect state changed conn_id:0x%02x, conn_state:0x%x, pair_state:0x%x, disc_reason:0x%x\r\n",
+                 SLE_UART_SERVER_LOG, conn_id, conn_state, pair_state, disc_reason);
+-    osal_printk("%s addr:%02x:**:**:**:%02x:%02x\r\n", SLE_UART_SERVER_LOG, addr->addr[BT_INDEX_0],
+-                addr->addr[BT_INDEX_4]);
+-
++    if (addr == NULL) {
++        return;
++    }
+     if (conn_state == SLE_ACB_STATE_CONNECTED) {
++        /* A delayed Windows reply must never reach another handset. A reset releases the owner. */
++        if (g_connected || (g_owner_set && (g_owner.type != addr->type ||
++            memcmp(g_owner.addr, addr->addr, SLE_ADDR_LEN) != 0))) {
++            sle_disconnect_remote_device(addr);
++            return;
++        }
++        g_peer = *addr;
++        g_has_request = false;
++        g_peer_mtu = VOICEBRIDGE_INITIAL_MTU;
++        g_epoch++;
+         g_sle_conn_hdl = conn_id;
+         g_connected = true;
+         osal_printk("%s connected, conn_id=0x%02x\r\n", SLE_UART_SERVER_LOG, conn_id);
+     } else if (conn_state == SLE_ACB_STATE_DISCONNECTED) {
++        if (g_connected && conn_id != g_sle_conn_hdl) {
++            return;
++        }
++        g_has_request = false;
++        g_epoch++;
+         g_sle_conn_hdl = 0;
+         g_connected = false;
+         osal_printk("%s disconnected, re-start announce\r\n", SLE_UART_SERVER_LOG);
+@@ -273,16 +263,48 @@ static void sle_uart_server_connect_state_changed_cbk(uint16_t conn_id,
+ static void sle_uart_server_pair_complete_cbk(uint16_t conn_id, const sle_addr_t *addr, errcode_t status)
+ {
+     osal_printk("%s pair complete conn_id:%02x, status:%x\r\n", SLE_UART_SERVER_LOG, conn_id, status);
+-    osal_printk("%s pair complete addr:%02x:**:**:**:%02x:%02x\r\n", SLE_UART_SERVER_LOG, addr->addr[BT_INDEX_0],
+-                addr->addr[BT_INDEX_4]);
+-
+-    /* Configure the MTU after pairing. / 配对完成后配置 MTU。 */
+-    ssap_exchange_info_t parameter = {0};
+-    parameter.mtu_size = CONFIG_SLE_UART_MTU_SIZE;
+-    parameter.version = 1;
+-    ssaps_set_info(g_server_id, &parameter);
++    unused(addr);
++}
+ 
+-    osal_printk("%s === bridge ready ===\r\n", SLE_UART_SERVER_LOG);
++static void voicebridge_write(uint8_t server, uint16_t conn, ssaps_req_write_cb_t *req, errcode_t status)
++{
++    if (req == NULL) {
++        return;
++    }
++    errcode_t result = status;
++    if (result == ERRCODE_SUCC && (!g_connected || server != g_server_id || conn != g_sle_conn_hdl ||
++        req->handle != g_property_handle)) {
++        result = ERRCODE_SSAP_INVALID_HANDLE;
++    }
++    /* The WS53 stack handles CPCD writes and their response (see sle_sensor_report).
++     * Never send another response and never put this descriptor value on UART. */
++    if (req->type == SSAP_DESCRIPTOR_CLIENT_CONFIGURATION) {
++        if (result == ERRCODE_SUCC && req->value != NULL && req->length == 2 &&
++            req->value[0] == 0 && req->value[1] == 0) {
++            g_has_request = false;
++        }
++        return;
++    }
++    if (result == ERRCODE_SUCC) {
++        if (req->type != SSAP_PROPERTY_TYPE_VALUE || req->value == NULL || req->length == 0) {
++            result = ERRCODE_SSAP_INCORRECT_DATA_TYPE;
++        } else {
++            /* The stack has checked the property's encryption requirement before delivery. */
++            if (!g_owner_set) {
++                g_owner = g_peer;
++                g_owner_set = true;
++            }
++            g_has_request = true;
++            if (uapi_uart_write(CONFIG_UART_BUS_ID, req->value, req->length, 0) != req->length) {
++                result = ERRCODE_SSAP_INSUFFICIENT_RESOURCES;
++                g_has_request = false;
++            }
++        }
++    }
++    if (req->need_rsp) {
++        ssaps_send_rsp_t response = { .request_id = req->request_id, .status = (uint8_t)result };
++        (void)ssaps_send_response(server, conn, &response);
++    }
+ }
+ 
+ /**
+@@ -302,8 +324,7 @@ static errcode_t sle_uart_server_ssaps_register_cbks(void)
+     ssaps_cbk.start_service_cb = ssaps_start_service_cbk;
+     ssaps_cbk.delete_all_service_cb = ssaps_delete_all_service_cbk;
+     ssaps_cbk.mtu_changed_cb = ssaps_mtu_changed_cbk;
+-    ssaps_cbk.read_request_cb = g_read_cb;
+-    ssaps_cbk.write_request_cb = g_write_cb;
++    ssaps_cbk.write_request_cb = voicebridge_write;
+     ret = ssaps_register_callbacks(&ssaps_cbk);
+     if (ret != ERRCODE_SLE_SUCCESS) {
+         osal_printk("%s ssaps_register_callbacks fail:%x\r\n", SLE_UART_SERVER_LOG, ret);
+@@ -322,8 +343,7 @@ static errcode_t sle_uart_server_ssaps_register_cbks(void)
+ static errcode_t sle_uart_server_service_add(void)
+ {
+     errcode_t ret;
+-    sle_uuid_t service_uuid = {0};
+-    sle_uuid_setu2(SLE_UART_SERVER_SERVICE, &service_uuid);
++    sle_uuid_t service_uuid = g_service_uuid;
+     ret = ssaps_add_service_sync(g_server_id, &service_uuid, 1, &g_service_handle);
+     if (ret != ERRCODE_SLE_SUCCESS) {
+         osal_printk("%s add service fail, ret:%x\r\n", SLE_UART_SERVER_LOG, ret);
+@@ -344,16 +364,17 @@ static errcode_t sle_uart_server_property_add(void)
+     errcode_t ret;
+     ssaps_property_info_t property = {0};
+     ssaps_desc_info_t descriptor = {0};
+-    uint8_t ntf_value[] = {0x01, 0x0};
++    uint8_t ntf_value[] = {0, 0};
+ 
+     property.permissions = SLE_UART_SRV_PROPERTIES;
+     property.operate_indication = SLE_UART_SRV_OPERATION;
+-    sle_uuid_setu2(SLE_UART_SERVER_NTF_REPORT, &property.uuid);
++    property.uuid = g_property_uuid;
+     property.value = (uint8_t *)osal_vmalloc(sizeof(uint8_t));
+     if (property.value == NULL) {
+         return ERRCODE_SLE_FAIL;
+     }
+     property.value[0] = 0;
++    property.value_len = sizeof(uint8_t);
+ 
+     ret = ssaps_add_property_sync(g_server_id, g_service_handle, &property, &g_property_handle);
+     if (ret != ERRCODE_SLE_SUCCESS) {
+@@ -363,8 +384,8 @@ static errcode_t sle_uart_server_property_add(void)
+     }
+ 
+     descriptor.permissions = SLE_UART_SRV_DESCRIPTOR;
+-    descriptor.type = SSAP_DESCRIPTOR_USER_DESCRIPTION;
+-    descriptor.operate_indication = SSAP_OPERATE_INDICATION_BIT_READ;
++    descriptor.type = SSAP_DESCRIPTOR_CLIENT_CONFIGURATION;
++    descriptor.operate_indication = SSAP_OPERATE_INDICATION_BIT_READ | SSAP_OPERATE_INDICATION_BIT_WRITE;
+     descriptor.value = ntf_value;
+     descriptor.value_len = sizeof(ntf_value);
+     ret = ssaps_add_descriptor_sync(g_server_id, g_service_handle, g_property_handle, &descriptor);
+@@ -394,7 +415,16 @@ static errcode_t sle_uart_server_add(void)
+     if (memcpy_s(app_uuid.uuid, app_uuid.len, g_sle_uart_app_uuid, sizeof(g_sle_uart_app_uuid)) != EOK) {
+         return ERRCODE_SLE_FAIL;
+     }
+-    ssaps_register_server(&app_uuid, &g_server_id);
++    ret = ssaps_register_server(&app_uuid, &g_server_id);
++    if (ret != ERRCODE_SUCC) {
++        return ret;
++    }
++    ssap_exchange_info_t info = { .mtu_size = CONFIG_SLE_UART_MTU_SIZE, .version = 1 };
++    ret = ssaps_set_info(g_server_id, &info);
++    if (ret != ERRCODE_SUCC) {
++        ssaps_unregister_server(g_server_id);
++        return ret;
++    }
+ 
+     if (sle_uart_server_service_add() != ERRCODE_SLE_SUCCESS) {
+         ssaps_unregister_server(g_server_id);
+@@ -443,14 +473,10 @@ static errcode_t sle_uart_server_conn_register_cbks(void)
+  * @brief 初始化 \c sle_uart_server_init 对应的功能。
+  * @endif
+  */
+-errcode_t sle_uart_server_init(ssaps_read_request_callback read_cb, ssaps_write_request_callback write_cb)
++errcode_t sle_uart_server_init(void)
+ {
+     errcode_t ret;
+ 
+-    /* Store callbacks supplied by the application. / 保存应用层传入的回调。 */
+-    g_read_cb = read_cb;
+-    g_write_cb = write_cb;
+-
+     /* Enable the SLE subsystem. / 使能 SLE 子系统。 */
+     if (enable_sle() != ERRCODE_SUCC) {
+         osal_printk("[SLE UART Server] sle enable fail!\r\n");
+diff --git a/src/application/samples/bt/sle/sle_uart/sle_uart_server/src/sle_uart_server.h b/src/application/samples/bt/sle/sle_uart/sle_uart_server/src/sle_uart_server.h
+index 430f2d9..202438f 100644
+--- a/src/application/samples/bt/sle/sle_uart/sle_uart_server/src/sle_uart_server.h
++++ b/src/application/samples/bt/sle/sle_uart/sle_uart_server/src/sle_uart_server.h
+@@ -24,21 +24,10 @@ extern "C" {
+ #endif /* __cplusplus */
+ #endif /* __cplusplus */
+ 
+-/* Service UUID. / 服务 UUID。 */
+-#define SLE_UART_SERVER_SERVICE 0x2222
+-
+-/* Property UUID. / 属性 UUID。 */
+-#define SLE_UART_SERVER_NTF_REPORT 0x2323
+-
+-/* Property permissions: read and write. / 属性权限：读和写。 */
+-#define SLE_UART_SRV_PROPERTIES (SSAP_PERMISSION_READ | SSAP_PERMISSION_WRITE)
+-
+-/* Supported operations: read, write, and notify. / 支持的操作：读、写和通知。 */
+-#define SLE_UART_SRV_OPERATION \
+-    (SSAP_OPERATE_INDICATION_BIT_READ | SSAP_OPERATE_INDICATION_BIT_WRITE | SSAP_OPERATE_INDICATION_BIT_NOTIFY)
+-
+-/* Descriptor permissions. / 描述符权限。 */
+-#define SLE_UART_SRV_DESCRIPTOR (SSAP_PERMISSION_READ)
++/* Both the data path and subscription require an encrypted bearer. */
++#define SLE_UART_SRV_PROPERTIES (SSAP_PERMISSION_WRITE | SSAP_PERMISSION_ENCRYPTION_NEED)
++#define SLE_UART_SRV_OPERATION (SSAP_OPERATE_INDICATION_BIT_WRITE | SSAP_OPERATE_INDICATION_BIT_NOTIFY)
++#define SLE_UART_SRV_DESCRIPTOR (SSAP_PERMISSION_READ | SSAP_PERMISSION_WRITE | SSAP_PERMISSION_ENCRYPTION_NEED)
+ 
+ /**
+  * @if Eng
+@@ -47,7 +36,7 @@ extern "C" {
+  * @brief 初始化 \c sle_uart_server_init 对应的功能。
+  * @endif
+  */
+-errcode_t sle_uart_server_init(ssaps_read_request_callback read_cb, ssaps_write_request_callback write_cb);
++errcode_t sle_uart_server_init(void);
+ 
+ /**
+  * @if Eng
+diff --git a/src/application/samples/bt/sle/sle_uart/sle_uart_server/src/sle_uart_server_adv.c b/src/application/samples/bt/sle/sle_uart/sle_uart_server/src/sle_uart_server_adv.c
+index 98fe33c..8888380 100644
+--- a/src/application/samples/bt/sle/sle_uart/sle_uart_server/src/sle_uart_server_adv.c
++++ b/src/application/samples/bt/sle/sle_uart/sle_uart_server/src/sle_uart_server_adv.c
+@@ -35,7 +35,7 @@
+ #define SLE_ADV_DATA_LEN_MAX 251
+ #define NAME_MAX_LENGTH 16
+ 
+-static uint8_t g_sle_local_name[NAME_MAX_LENGTH] = "uart_server";
++static uint8_t g_sle_local_name[NAME_MAX_LENGTH] = "VoiceBridge";
+ 
+ #define SLE_UART_SERVER_LOG "[sle uart server]"
+ 
+@@ -99,6 +99,7 @@ static uint16_t sle_set_adv_data(uint8_t *adv_data)
+         return 0;
+     }
+     idx += len;
++    idx += sle_set_adv_local_name(&adv_data[idx], SLE_ADV_DATA_LEN_MAX - idx);
+ 
+     return idx;
+ }
+@@ -127,7 +128,6 @@ static uint16_t sle_set_scan_response_data(uint8_t *scan_rsp_data)
+     }
+     idx += scan_rsp_data_len;
+ 
+-    idx += sle_set_adv_local_name(&scan_rsp_data[idx], SLE_ADV_DATA_LEN_MAX - idx);
+     return idx;
+ }
+ 
+@@ -140,9 +140,7 @@ static uint16_t sle_set_scan_response_data(uint8_t *scan_rsp_data)
+  */
+ static int sle_set_default_announce_param(void)
+ {
+-    errno_t ret;
+     sle_announce_param_t param = {0};
+-    unsigned char local_addr[SLE_ADDR_LEN] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06};
+     param.announce_mode = SLE_ANNOUNCE_MODE_CONNECTABLE_SCANABLE;
+     param.announce_handle = SLE_ADV_HANDLE_DEFAULT;
+     param.announce_gt_role = SLE_ANNOUNCE_ROLE_T_CAN_NEGO;
+@@ -155,10 +153,9 @@ static int sle_set_default_announce_param(void)
+     param.conn_max_latency = SLE_CONN_MAX_LATENCY;
+     param.conn_supervision_timeout = SLE_CONN_SUPERVISION_TIMEOUT_DEFAULT;
+     param.announce_tx_power = SLE_ANNOUNCE_TX_POWER_DBM;
+-    param.own_addr.type = 0;
+-    ret = memcpy_s(param.own_addr.addr, SLE_ADDR_LEN, local_addr, SLE_ADDR_LEN);
+-    if (ret != EOK) {
+-        return 0;
++    errcode_t ret = sle_get_local_addr(&param.own_addr);
++    if (ret != ERRCODE_SUCC) {
++        return ret;
+     }
+     return sle_set_announce_param(param.announce_handle, &param);
+ }
+@@ -194,7 +191,7 @@ static int sle_set_default_announce_data(void)
+     } else {
+         osal_printk("%s set adv data fail.\r\n", SLE_UART_SERVER_LOG);
+     }
+-    return ERRCODE_SLE_SUCCESS;
++    return ret;
+ }
+ 
+ /**
+@@ -265,8 +262,16 @@ errcode_t sle_uart_server_announce_register_cbks(void)
+ errcode_t sle_uart_server_adv_init(void)
+ {
+     errcode_t ret;
+-    sle_set_default_announce_param();
+-    sle_set_default_announce_data();
++    ret = sle_set_local_name(g_sle_local_name, (uint8_t)strlen((const char *)g_sle_local_name));
++    if (ret == ERRCODE_SUCC) {
++        ret = sle_set_default_announce_param();
++    }
++    if (ret == ERRCODE_SUCC) {
++        ret = sle_set_default_announce_data();
++    }
++    if (ret != ERRCODE_SUCC) {
++        return ret;
++    }
+     ret = sle_start_announce(SLE_ADV_HANDLE_DEFAULT);
+     if (ret != ERRCODE_SLE_SUCCESS) {
+         osal_printk("%s sle_start_announce fail:%x\r\n", SLE_UART_SERVER_LOG, ret);

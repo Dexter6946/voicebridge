@@ -1,0 +1,7 @@
+{
+  "modelVersion": "6.0.0",
+  "name": "agent-dictation",
+  "version": "0.1.1",
+  "description": "语音投递",
+  "dependencies": {}
+}

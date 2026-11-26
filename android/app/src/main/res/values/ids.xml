@@ -1,0 +1,22 @@
+<resources>
+    <item type="id" name="serverAddress" />
+    <item type="id" name="pairingCode" />
+    <item type="id" name="connectButton" />
+    <item type="id" name="draftText" />
+    <item type="id" name="recordButton" />
+    <item type="id" name="sendButton" />
+    <item type="id" name="submitButton" />
+    <item type="id" name="settingsButton" />
+    <item type="id" name="connectionButton" />
+    <item type="id" name="historyButton" />
+    <item type="id" name="phrasesButton" />
+    <item type="id" name="offlineRecognition" />
+    <item type="id" name="overlaySwitch" />
+    <item type="id" name="statusText" />
+    <item type="id" name="speechPreview" />
+    <item type="id" name="pairingStatus" />
+    <item type="id" name="unlockDraft" />
+    <item type="id" name="addPhrase" />
+    <item type="id" name="phraseText" />
+    <item type="id" name="backButton" />
+</resources>
