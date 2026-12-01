@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Vibe 声桥鸿蒙应用的隐私政策，说明麦克风、设备连接、草稿投递和用户权利。">
+  <title>Vibe 声桥隐私政策</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif; color: #192732; background: #f2f6f9; }
+    body { margin: 0; line-height: 1.75; }
+    main { box-sizing: border-box; max-width: 800px; margin: 36px auto; padding: 28px 42px 38px; background: white; border: 1px solid #d9e3ea; border-radius: 16px; overflow-wrap: anywhere; }
+    h1 { margin: 0 0 12px; color: #102d40; font-size: clamp(1.65rem, 6vw, 2.35rem); line-height: 1.3; }
+    h2 { margin: 1.55em 0 .4em; color: #102d40; font-size: 1.2rem; }
+    p { margin: .6em 0; }
+    .detail { color: #495e6d; }
+    a { color: #0a567a; text-underline-offset: .18em; }
+    @media (max-width: 600px) { main { margin: 0; padding: 26px 20px 32px; border: 0; border-radius: 0; } }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Vibe 声桥隐私政策</h1>
+  <p class="detail">适用版本：鸿蒙常规版 0.2.11<br>更新日期：2026 年 12 月 1 日<br>生效日期：该版本在华为应用市场正式发布之日</p>
+  <p>Vibe 声桥由查锦文开发和运营，提供普通话听写、草稿编辑和向配对电脑发送文字的功能。你可以通过 <a href="mailto:19599991272@163.com">19599991272@163.com</a> 联系我们，咨询个人信息处理或行使你的权利。</p>
+  <h2>麦克风与语音识别</h2>
+  <p>开始听写时，应用会请求麦克风权限，以采集本轮语音。手机支持时，应用通过华为 Core Speech Kit 在手机上进行普通话离线转写。你选择电脑转写，或手机端识别不可用并切换到已配对且支持识别的电脑时，本轮录音会被发往该电脑。电脑完成转写后，将识别文字回传手机。拒绝麦克风权限时，你仍可手动编辑草稿。</p>
+  <h2>电脑配对与设备权限</h2>
+  <p>使用 Wi-Fi 配对时，应用使用你填写的电脑局域网地址和六位配对码建立连接。Wi-Fi 连接通过局域网 HTTP 传输，请在可信的局域网内使用。选择经典蓝牙时，应用经授权读取已配对设备的名称和标识，以便你选择电脑。选择星闪时，应用经授权搜索并连接附近兼容接收器。</p>
+  <h2>草稿投递与第三方服务</h2>
+  <p>使用「电脑当前输入框」时，草稿交给已配对电脑，由接收端写入选中的可编辑区域。开启「页面听写先存草稿」可先校对再发送。关闭时，完成听写后可直接写入已连接的电脑。</p>
+  <p>打开支持的任务列表时，应用向配对电脑请求 Codex 或 WorkBuddy 会话的标识、标题、状态和更新时间。你选定会话并提交后，接收端把文字交给你在电脑上使用的对应服务。目标服务依照其自身设置及隐私政策处理收到的内容。Vibe 声桥本身无需注册账号。</p>
+  <h2>本地保存与保存期限</h2>
+  <p>手机本地保存设备配对和连接设置、听写偏好、草稿、常用语，以及为恢复发送和防止重复投递而记录的发送状态与必要会话信息。设置和常用语保留至你清除相应数据。草稿可编辑、清空或被新的内容替换。听写录音用于处理本轮识别。</p>
+  <p>开发者未设置中转服务器接收听写录音或草稿。配对电脑和你选择的第三方应用接收数据之后，按各自的功能、设置和隐私政策处理。</p>
+  <h2>管理个人信息</h2>
+  <p>你可以在听写页查看、编辑或清空当前草稿，在「常用语」中编辑或删除条目，并在系统设置中撤销麦克风、蓝牙或星闪权限，或清除应用数据。撤销权限会影响对应功能。需要访问、更正、删除个人信息或撤回同意时，也可通过上方邮箱联系开发者。此前交付给其他应用或服务的内容，可通过对应应用管理。</p>
+  <h2>未成年人使用</h2>
+  <p>未成年人请在监护人指导下使用听写和跨设备投递功能。监护人如对未成年人个人信息的处理有疑问，可以通过上述邮箱联系开发者。</p>
+</main>
+</body>
+</html>
