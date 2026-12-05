@@ -4,16 +4,16 @@
 
 ## 下载
 
-按设备选择预览安装包。[安卓和 Linux 预览](https://github.com/Dexter6946/voicebridge/releases/tag/v2026.12.06) · [Windows 和 macOS 预览](https://github.com/Dexter6946/voicebridge/releases/tag/v2026.12.05)
+按设备选择预览安装包。[安卓、Windows 和 macOS 预览](https://github.com/Dexter6946/voicebridge/releases/tag/v2026.12.06.1) · [Linux 预览](https://github.com/Dexter6946/voicebridge/releases/tag/v2026.12.06)
 
 | 平台 | 预览版本 | 用途 | 下载 |
 | --- | --- | --- | --- |
-| Android 8.0 及以上 | 0.2.11 | 手机发送端 | [调试签名 APK](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06/VoiceBridge-0.2.11-android-debug.apk) |
-| Windows | 0.2.26 | 电脑接收端 | [ZIP](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.05/VoiceBridge-0.2.26-windows.zip) |
-| macOS 13 及以上 | 0.2.9 | 电脑接收端 | [Apple 芯片](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.05/VoiceBridge-0.2.9-macos-arm64.zip) · [Intel](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.05/VoiceBridge-0.2.9-macos-amd64.zip) |
+| Android 8.0 及以上 | 0.2.12 | 手机发送端 | [调试签名 APK](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06.1/VoiceBridge-0.2.12-android-debug.apk) |
+| Windows | 0.2.27 | 电脑接收端 | [ZIP](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06.1/VoiceBridge-0.2.27-windows.zip) |
+| macOS 13 及以上 | 0.2.10 | 电脑接收端 | [Apple 芯片](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06.1/VoiceBridge-0.2.10-macos-arm64.zip) · [Intel](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06.1/VoiceBridge-0.2.10-macos-amd64.zip) |
 | Linux | 0.1.0 | 电脑接收端 | [x86-64](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06/VoiceBridge-0.1.0-linux-amd64.tar.gz) · [ARM64](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06/VoiceBridge-0.1.0-linux-arm64.tar.gz) |
 
-鸿蒙端当前开发版本为 **0.2.53**。安装时以华为应用市场显示的可用版本为准。
+鸿蒙端当前开发版本为 **0.2.55**。安装时以华为应用市场显示的可用版本为准。
 
 ## 连接电脑并开始听写
 
