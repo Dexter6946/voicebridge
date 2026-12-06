@@ -4,6 +4,8 @@
 
 ## 下载
 
+**鸿蒙版需在华为应用市场（AppGallery）下载。** 在鸿蒙设备上打开应用市场，搜索「Vibe 声桥」并安装。
+
 按设备选择预览安装包。[安卓、Windows 和 macOS 预览](https://github.com/Dexter6946/voicebridge/releases/tag/v2026.12.06.1) · [Linux 预览](https://github.com/Dexter6946/voicebridge/releases/tag/v2026.12.06)
 
 | 平台 | 预览版本 | 用途 | 下载 |
@@ -13,7 +15,7 @@
 | macOS 13 及以上 | 0.2.10 | 电脑接收端 | [Apple 芯片](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06.1/VoiceBridge-0.2.10-macos-arm64.zip) · [Intel](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06.1/VoiceBridge-0.2.10-macos-amd64.zip) |
 | Linux | 0.1.0 | 电脑接收端 | [x86-64](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06/VoiceBridge-0.1.0-linux-amd64.tar.gz) · [ARM64](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06/VoiceBridge-0.1.0-linux-arm64.tar.gz) |
 
-鸿蒙端当前开发版本为 **0.2.55**。安装时以华为应用市场显示的可用版本为准。
+鸿蒙端当前开发版本为 **0.2.55**，可安装版本以应用市场显示为准。
 
 ## 连接电脑并开始听写
 
