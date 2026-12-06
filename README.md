@@ -12,14 +12,14 @@
 | --- | --- | --- | --- |
 | Android 8.0 及以上 | 0.2.12 | 手机发送端 | [调试签名 APK](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06.1/VoiceBridge-0.2.12-android-debug.apk) |
 | Windows | 0.2.27 | 电脑接收端 | [ZIP](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06.1/VoiceBridge-0.2.27-windows.zip) |
-| macOS 13 及以上 | 0.2.10 | 电脑接收端 | [Apple 芯片 DMG](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06.1/VoiceBridge-0.2.10-macos-arm64.dmg) · [Intel DMG](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06.1/VoiceBridge-0.2.10-macos-amd64.dmg) |
+| macOS 13 及以上 | 0.2.10 | 电脑接收端 | [Apple 芯片 DMG](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06.1/VoiceBridge-0.2.10-macos-arm64-adhoc.dmg) · [Intel DMG](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06.1/VoiceBridge-0.2.10-macos-amd64-adhoc.dmg) |
 | Linux | 0.1.0 | 电脑接收端 | [x86-64](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06/VoiceBridge-0.1.0-linux-amd64.tar.gz) · [ARM64](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06/VoiceBridge-0.1.0-linux-arm64.tar.gz) |
 
 鸿蒙端当前开发版本为 **0.2.55**，可安装版本以应用市场显示为准。
 
 ## 连接电脑并开始听写
 
-1. 在 Windows 完整解压接收端 ZIP，将 `VoiceBridge.exe` 与 `VoiceBridgeAgent.exe` 保留在同一目录，再打开 `VoiceBridge.exe`。在 macOS 双击对应芯片的 DMG，把 `VibeVoidge.app` 拖到「应用程序」，再打开应用。在 Linux 解压对应架构的包后运行 `./VoiceBridge`。接收端会显示连接地址和配对码。
+1. 在 Windows 完整解压接收端 ZIP，将 `VoiceBridge.exe` 与 `VoiceBridgeAgent.exe` 保留在同一目录，再打开 `VoiceBridge.exe`。在 macOS 双击对应芯片的临时签名 DMG，把 `VibeVoidge.app` 拖到「应用程序」，再双击应用。首次遇到 Apple 无法验证的提醒时，打开「系统设置 → 隐私与安全性」，找到 VibeVoidge，点「仍要打开」，再按系统提示确认并输入这台 Mac 的管理员密码。在 Linux 解压对应架构的包后运行 `./VoiceBridge`。接收端会显示连接地址和配对码。
 2. 手机与电脑连接同一可互访的可信 Wi-Fi。在手机的电脑连接页填写接收端显示的完整地址（含端口）和六位配对码。接收端重启后使用新码。
 3. 在手机上开始听写，结束后校对草稿。使用「电脑当前输入框」时，在电脑聚焦目标输入框，再从手机发送。macOS 需要在「系统设置 → 隐私与安全性 → 辅助功能」中为接收端授权，才能直接写入输入框。
 
