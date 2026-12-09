@@ -13,12 +13,16 @@ import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.List;
 
 final class VoiceCapture {
     interface Listener {
+        void started();
+
+        void level(float value);
+
         void partial(String text);
 
         void processing(String status);
@@ -33,6 +37,7 @@ final class VoiceCapture {
     private volatile AudioRecord recorder;
     private volatile boolean cancelled, stopping;
     private boolean completed, computer;
+    private boolean started, speechEnded, nativeRmsSeen;
     private String partial = "";
     private final Runnable timeout =
             () ->
@@ -63,13 +68,22 @@ final class VoiceCapture {
             speech.setRecognitionListener(
                     new RecognitionListener() {
                         @Override
-                        public void onReadyForSpeech(Bundle args) {}
+                        public void onReadyForSpeech(Bundle args) {
+                            notifyStarted();
+                        }
 
                         @Override
-                        public void onBeginningOfSpeech() {}
+                        public void onBeginningOfSpeech() {
+                            if (notifyStarted() && !nativeRmsSeen) listener.level(0.52f);
+                        }
 
                         @Override
-                        public void onRmsChanged(float rms) {}
+                        public void onRmsChanged(float rms) {
+                            if (Float.isFinite(rms) && notifyStarted()) {
+                                nativeRmsSeen = true;
+                                listener.level(clampLevel((rms + 2f) / 12f));
+                            }
+                        }
 
                         @Override
                         public void onBufferReceived(byte[] buffer) {}
@@ -80,6 +94,7 @@ final class VoiceCapture {
                         @Override
                         public void onEndOfSpeech() {
                             if (!cancelled && !completed) {
+                                speechEnded = true;
                                 listener.processing("正在整理识别结果…");
                                 main.removeCallbacks(timeout);
                                 main.postDelayed(timeout, 9000);
@@ -91,6 +106,9 @@ final class VoiceCapture {
                             if (!cancelled && !completed) {
                                 String value = first(args);
                                 if (!value.isEmpty()) {
+                                    if (!nativeRmsSeen && !value.equals(partial) && notifyStarted()) {
+                                        listener.level(0.55f);
+                                    }
                                     partial = value;
                                     listener.partial(partial);
                                 }
@@ -154,69 +172,111 @@ final class VoiceCapture {
         return list == null || list.isEmpty() || list.get(0) == null ? "" : list.get(0).trim();
     }
 
-    void startComputer(ReceiverClient receiver) {
-        computer = true;
-        main.postDelayed(recordingLimit, 60000);
-        new Thread(
-                        () -> {
-                            String text = "", message;
-                            boolean complete = false;
-                            try {
-                                byte[] audio = recordPcm();
-                                if (cancelled) return;
-                                main.removeCallbacks(recordingLimit);
-                                if (audio.length < 3200) throw new IOException("录音太短，请重新听写。");
-                                main.post(
-                                        () -> {
-                                            if (!cancelled && !completed)
-                                                listener.processing("正在由电脑离线识别…");
-                                        });
-                                text = receiver.transcribe(audio);
-                                message = text.isEmpty() ? "没有识别到语音。" : "识别完成，可编辑或发送。";
-                                complete = true;
-                            } catch (Exception e) {
-                                message = e.getMessage() == null ? "无法完成电脑离线识别。" : e.getMessage();
-                            }
-                            final String result = text, status = message;
-                            final boolean success = complete;
-                            main.post(() -> finishResult(result, status, success));
-                        },
-                        "voicebridge-recorder")
-                .start();
+    private boolean notifyStarted() {
+        if (cancelled || completed || stopping || speechEnded) return false;
+        if (!started) {
+            started = true;
+            listener.started();
+        }
+        return true;
     }
 
-    private byte[] recordPcm() throws IOException {
+    private static float clampLevel(float value) {
+        return Math.max(0f, Math.min(1f, value));
+    }
+
+    private static float pcmLevel(byte[] buffer, int count) {
+        long total = 0;
+        for (int i = 0; i + 1 < count; i += 2) {
+            short sample = (short) ((buffer[i] & 0xff) | (buffer[i + 1] << 8));
+            total += sample * sample;
+        }
+        if (total == 0) return 0f;
+        double db = 10 * Math.log10(total / ((count / 2) * 1073741824.0));
+        return clampLevel((float) ((db + 53) / 34));
+    }
+
+    void startComputer(ReceiverClient receiver) {
+        computer = true;
+        main.postDelayed(recordingLimit, PcmSpeechSegments.SECONDS_LIMIT * 1000L);
+        new Thread(() -> transcribeRecording(receiver), "voicebridge-recorder").start();
+    }
+
+    private void transcribeRecording(ReceiverClient receiver) {
+        StringBuilder text = new StringBuilder();
+        String message;
+        boolean complete = false;
+        try {
+            PcmSpeechSegments pcm = recordPcm();
+            if (cancelled) return;
+            main.removeCallbacks(recordingLimit);
+            if (pcm.size() < 3200) throw new IOException("录音太短，请重新听写。");
+            List<byte[]> segments = pcm.finish();
+            for (int i = 0; i < segments.size(); i++) {
+                if (cancelled) return;
+                String progress = segments.size() == 1 ? "电脑正在识别录音…"
+                        : "电脑正在识别录音（" + (i + 1) + "/" + segments.size() + "）…";
+                main.post(() -> {
+                    if (!cancelled && !completed) listener.processing(progress);
+                });
+                String phrase = receiver.transcribe(segments.get(i));
+                if (cancelled) return;
+                if (!phrase.isEmpty()) {
+                    String draft = text.append(phrase).toString();
+                    main.post(() -> {
+                        if (!cancelled && !completed) listener.partial(draft);
+                    });
+                }
+            }
+            message = text.length() == 0 ? "没有识别到语音。" : "识别完成，可编辑或发送。";
+            complete = true;
+        } catch (Exception e) {
+            message = e.getMessage() == null ? "无法完成电脑离线识别。" : e.getMessage();
+            if (text.length() > 0) message += " 已保留识别成功的部分，请核对后发送。";
+        }
+        String result = text.toString();
+        String status = message;
+        boolean success = complete;
+        main.post(() -> finishResult(result, status, success));
+    }
+
+    private PcmSpeechSegments recordPcm() throws IOException {
         if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
                 != android.content.pm.PackageManager.PERMISSION_GRANTED)
             throw new IOException("请在系统设置中允许使用麦克风。");
         int minimum =
                 AudioRecord.getMinBufferSize(
-                        16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+                        PcmSpeechSegments.SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
         if (minimum <= 0) throw new IOException("手机不支持 16 kHz 单声道录音。");
         AudioRecord capture =
                 new AudioRecord(
                         MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                        16000,
+                        PcmSpeechSegments.SAMPLE_RATE,
                         AudioFormat.CHANNEL_IN_MONO,
                         AudioFormat.ENCODING_PCM_16BIT,
                         Math.max(minimum * 2, 6400));
-        ByteArrayOutputStream pcm = new ByteArrayOutputStream();
+        PcmSpeechSegments pcm = new PcmSpeechSegments();
         try {
             if (capture.getState() != AudioRecord.STATE_INITIALIZED)
                 throw new IOException("麦克风未能初始化。");
-            if (cancelled || stopping) return new byte[0];
+            if (cancelled || stopping) return pcm;
             capture.startRecording();
             recorder = capture;
             if (capture.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING)
                 throw new IOException("无法开始录音。");
+            main.post(this::notifyStarted);
             byte[] buffer = new byte[3200];
-            while (!cancelled && !stopping && pcm.size() < 1920000) {
-                int count = capture.read(buffer, 0, Math.min(buffer.length, 1920000 - pcm.size()));
+            while (!cancelled && !stopping && pcm.remaining() > 0) {
+                int count = capture.read(buffer, 0, Math.min(buffer.length, pcm.remaining()));
                 if (count <= 0) {
                     if (stopping || cancelled) break;
                     throw new IOException("麦克风读取中断，请重试。");
                 }
-                pcm.write(buffer, 0, count - count % 2);
+                pcm.append(buffer, count);
+                float level = pcmLevel(buffer, count);
+                main.post(() -> {
+                    if (!cancelled && !completed && !stopping) listener.level(level);
+                });
             }
         } finally {
             recorder = null;
@@ -226,7 +286,7 @@ final class VoiceCapture {
             }
             capture.release();
         }
-        return pcm.toByteArray();
+        return pcm;
     }
 
     void finish() {

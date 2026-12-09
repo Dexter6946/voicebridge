@@ -3,12 +3,28 @@
     <item type="id" name="pairingCode" />
     <item type="id" name="connectButton" />
     <item type="id" name="draftText" />
+    <item type="id" name="taskTarget" />
+    <item type="id" name="tasksCodex" />
+    <item type="id" name="tasksWorkBuddy" />
+    <item type="id" name="tasksDeepSeek" />
+    <item type="id" name="tasksZCode" />
+    <item type="id" name="tasksRecent" />
+    <item type="id" name="tasksProjects" />
+    <item type="id" name="taskProjectRow" />
+    <item type="id" name="taskProjectName" />
+    <item type="id" name="taskChooseForeground" />
+    <item type="id" name="selectedTaskSummary" />
+    <item type="id" name="agentTaskRow" />
+    <item type="id" name="agentTaskStatus" />
+    <item type="id" name="refreshTasks" />
+    <item type="id" name="nextTasks" />
+    <item type="id" name="newTaskChat" />
+    <item type="id" name="busyNewChat" />
     <item type="id" name="recordButton" />
     <item type="id" name="sendButton" />
     <item type="id" name="submitButton" />
     <item type="id" name="settingsButton" />
     <item type="id" name="connectionButton" />
-    <item type="id" name="historyButton" />
     <item type="id" name="phrasesButton" />
     <item type="id" name="offlineRecognition" />
     <item type="id" name="overlaySwitch" />
@@ -19,4 +35,9 @@
     <item type="id" name="addPhrase" />
     <item type="id" name="phraseText" />
     <item type="id" name="backButton" />
+    <item type="id" name="receiverDownloads" />
+    <item type="id" name="receiverDownloadCopy" />
+    <item type="id" name="applyDesktopCompletion" />
+    <item type="id" name="submitDesktopCompletion" />
+    <item type="id" name="retryVoiceDelivery" />
 </resources>

@@ -32,13 +32,43 @@ type nativeAX struct {
 	count                                   func(uintptr) int64
 	at                                      func(uintptr, int64) uintptr
 	pidPath                                 func(int32, *byte, uint32) int32
+	listPIDs                                func(uint32, uint32, *int32, int32) int32
 	fileURL                                 func(uintptr, *byte, int64, bool) uintptr
+	filePath                                func(uintptr, bool, *byte, int64) bool
 	bundle                                  func(uintptr, uintptr) uintptr
 	bundleID                                func(uintptr) uintptr
+	executableURL                           func(uintptr) uintptr
 }
 type axRange struct{ Location, Length int64 }
 
 func (a *nativeAX) ready() bool { return a.trusted() }
+
+func (a *nativeAX) supportsSubmit() bool { return true }
+
+var desktopAgentBundles = [...]struct{ provider, name string }{
+	{"codex", "Codex.app"},
+	{"workbuddy", "WorkBuddy.app"},
+	{"deepseek", "DeepSeek Harness.app"},
+	{"zcode", "ZCode.app"},
+}
+
+func desktopAgentBundle(executable string) (provider, bundle string) {
+	if !path.IsAbs(executable) {
+		return "", ""
+	}
+	macOS := path.Dir(executable)
+	contents := path.Dir(macOS)
+	if path.Base(macOS) != "MacOS" || path.Base(contents) != "Contents" {
+		return "", ""
+	}
+	bundle = path.Dir(contents)
+	for _, app := range desktopAgentBundles {
+		if strings.EqualFold(path.Base(bundle), app.name) {
+			return app.provider, bundle
+		}
+	}
+	return "", ""
+}
 
 // Each delivery owns the CF objects it creates or copies. Array members, bundle
 // identifiers and other Get-rule references are borrowed from those objects.
@@ -320,7 +350,7 @@ func sendName(name string) bool {
 }
 func (a *nativeAX) insert(ctx context.Context, prompt string, submit bool) result {
 	if !a.ready() {
-		return reject(409, "请在 Mac 的“隐私与安全性 → 辅助功能”中允许语音投递。")
+		return reject(409, "请在 Mac 的“隐私与安全性 → 辅助功能”中允许 Vibe 声桥。")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,14 +22,18 @@ import (
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"voicebridge/agents"
 )
 
 type reply struct {
-	OK                    bool   `json:"ok"`
-	Error                 string `json:"error,omitempty"`
-	SupportsSubmit        *bool  `json:"supportsSubmit,omitempty"`
-	SupportsTranscription *bool  `json:"supportsTranscription,omitempty"`
-	Submitted             bool   `json:"submitted,omitempty"`
+	OK                    bool      `json:"ok"`
+	Error                 string    `json:"error,omitempty"`
+	SupportsSubmit        *bool     `json:"supportsSubmit,omitempty"`
+	SupportsTranscription *bool     `json:"supportsTranscription,omitempty"`
+	SupportsTasks         bool      `json:"supportsTasks,omitempty"`
+	RunningAgents         *[]string `json:"runningAgents,omitempty"`
+	Submitted             bool      `json:"submitted,omitempty"`
 }
 
 type result struct {
@@ -41,6 +46,7 @@ func success() result                          { return result{200, reply{OK: tr
 
 type desktop interface {
 	ready() bool
+	supportsSubmit() bool
 	insert(context.Context, string, bool) result
 }
 type receipt struct {
@@ -51,12 +57,14 @@ type receipt struct {
 type receiver struct {
 	code                string
 	target              desktop
+	agents              *agents.Manager
 	gate                chan struct{}
 	receipts            map[string]receipt
 	mu                  sync.Mutex
 	known               map[string]time.Time
 	failed, knownFailed []time.Time
 	lastStatus          string
+	phoneSeenAt         time.Time
 	review              string
 	reviewAt            time.Time
 	reviewTimer         *time.Timer
@@ -67,9 +75,51 @@ func newReceiver(target desktop) (*receiver, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &receiver{code: fmt.Sprintf("%06d", n), target: target, gate: make(chan struct{}, 1), receipts: make(map[string]receipt), known: make(map[string]time.Time), lastStatus: "等待手机连接"}, nil
+	return &receiver{code: fmt.Sprintf("%06d", n), target: target, gate: make(chan struct{}, 1), receipts: make(map[string]receipt), known: make(map[string]time.Time), lastStatus: "接收端已就绪"}, nil
 }
 func (s *receiver) setStatus(value string) { s.mu.Lock(); defer s.mu.Unlock(); s.lastStatus = value }
+
+const phonePresenceTimeout = 15 * time.Second
+
+func (s *receiver) phoneConnected(now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.phoneSeenAt.IsZero() && now.Sub(s.phoneSeenAt) < phonePresenceTimeout
+}
+
+func externalPhonePeer(remoteHost string, localAddress any) bool {
+	remote := net.ParseIP(remoteHost)
+	if remote == nil || remote.IsLoopback() || remote.IsUnspecified() {
+		return false
+	}
+	if local, ok := localAddress.(*net.TCPAddr); ok && remote.Equal(local.IP) {
+		return false
+	}
+	// A health check can also bind a different address belonging to this computer.
+	localAddresses, _ := net.InterfaceAddrs()
+	return !slices.ContainsFunc(localAddresses, func(address net.Addr) bool {
+		switch local := address.(type) {
+		case *net.IPNet:
+			return remote.Equal(local.IP)
+		case *net.IPAddr:
+			return remote.Equal(local.IP)
+		default:
+			return false
+		}
+	})
+}
+
+func (s *receiver) runningAgents() []string {
+	running := []string{}
+	if presence, ok := s.target.(interface{ runningAgents() []string }); ok {
+		running = append(running, presence.runningAgents()...)
+	}
+	return running
+}
+
+func (s *receiver) agentIsRunning(provider string) bool {
+	return slices.Contains(s.runningAgents(), provider)
+}
 
 var bearer = regexp.MustCompile("^Bearer [0-9]{6}$")
 var uuid = regexp.MustCompile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -87,7 +137,7 @@ func countFailure(values []time.Time, now time.Time) []time.Time {
 	return append(values, now)
 }
 func (s *receiver) authenticate(value, ip string) (result, int) {
-	wrong := reject(401, "配对码无效，请输入 Mac 当前显示的 6 位数字。")
+	wrong := reject(401, "配对码无效，请输入接收端当前显示的 6 位数字。")
 	if !bearer.MatchString(value) {
 		return wrong, 0
 	}
@@ -131,18 +181,23 @@ func (s *receiver) authenticate(value, ip string) (result, int) {
 	return success(), 0
 }
 func send(w http.ResponseWriter, a result) {
+	sendJSON(w, a.status, a.body)
+}
+
+func sendJSON(w http.ResponseWriter, status int, body any) bool {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Connection", "close")
 	// RFCOMM/older clients also consume the explicit HTTP payload length.
-	data, err := json.Marshal(a.body)
+	data, err := json.Marshal(body)
 	if err != nil {
 		http.Error(w, "Internal error", 500)
-		return
+		return false
 	}
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	w.WriteHeader(a.status)
-	_, _ = w.Write(data)
+	w.WriteHeader(status)
+	n, err := w.Write(data)
+	return err == nil && n == len(data)
 }
 func (s *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(r.Header.Values("Authorization")) > 1 {
@@ -158,17 +213,45 @@ func (s *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		send(w, a)
 		return
 	}
+	respond := func(status int, body any) {
+		if sendJSON(w, status, body) && status >= 200 && status < 300 &&
+			externalPhonePeer(ip, r.Context().Value(http.LocalAddrContextKey)) {
+			s.mu.Lock()
+			s.phoneSeenAt = time.Now()
+			s.mu.Unlock()
+		}
+	}
 	if r.Method == "GET" && r.URL.Path == "/v1/status" {
 		if r.ContentLength != 0 || len(r.TransferEncoding) > 0 {
 			send(w, reject(400, "状态请求不能包含数据。"))
 			return
 		}
-		s.setStatus("手机已连接")
 		a := success()
-		yes, no := true, false
-		a.body.SupportsSubmit = &yes
+		submit, no := s.target.supportsSubmit(), false
+		a.body.SupportsSubmit = &submit
 		a.body.SupportsTranscription = &no
-		send(w, a)
+		a.body.SupportsTasks = s.agents != nil
+		if a.body.SupportsTasks {
+			running := s.runningAgents()
+			a.body.RunningAgents = &running
+		}
+		respond(a.status, a.body)
+		return
+	}
+	if r.Method == "GET" && r.URL.Path == agents.ListPath && s.agents != nil {
+		if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+			send(w, reject(400, "任务列表请求不能包含数据。"))
+			return
+		}
+		status, response := s.agents.Handle(r.Context(), r.Method, r.URL.RequestURI(), nil)
+		if response.AgentRunning != nil && !*response.AgentRunning {
+			respond(status, map[string]any{
+				"ok": true, "agentRunning": false, "tasks": []agents.Task{},
+				"projects": []agents.Project{}, "canCreateChat": false,
+			})
+			return
+		}
+		respond(status, response)
 		return
 	}
 	if r.Method != "POST" {
@@ -176,11 +259,12 @@ func (s *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/v1/transcribe" {
-		send(w, reject(422, "Mac 接收端暂未提供录音转写，请使用手机系统听写。"))
+		send(w, reject(422, "此接收端请使用手机系统听写。"))
 		return
 	}
 	submit := r.URL.Path == "/v1/dictation/submit"
-	if !submit && r.URL.Path != "/v1/dictation" {
+	agentPost := s.agents != nil && (r.URL.Path == agents.MessagePath || r.URL.Path == agents.NewChatPath)
+	if !submit && !agentPost && r.URL.Path != "/v1/dictation" {
 		send(w, reject(404, "找不到接口。"))
 		return
 	}
@@ -202,6 +286,15 @@ func (s *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		send(w, reject(400, "请求不完整。"))
 		return
 	}
+	if agentPost {
+		if !validEscapedUnicode(data) {
+			send(w, reject(400, "消息的字符编码无效。"))
+			return
+		}
+		status, response := s.agents.Handle(r.Context(), r.Method, r.URL.RequestURI(), data)
+		respond(status, response)
+		return
+	}
 	var payload struct {
 		ID   string `json:"id"`
 		Text string `json:"text"`
@@ -215,7 +308,8 @@ func (s *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		send(w, problem)
 		return
 	}
-	send(w, s.deliver(r.Context(), strings.ToLower(payload.ID), payload.Text, clean, submit))
+	delivery := s.deliver(r.Context(), strings.ToLower(payload.ID), payload.Text, clean, submit)
+	respond(delivery.status, delivery.body)
 }
 
 // encoding/json replaces an unpaired escaped surrogate with U+FFFD. Reject it
@@ -285,7 +379,7 @@ func (s *receiver) deliver(ctx context.Context, id, original, clean string, subm
 	case s.gate <- struct{}{}:
 		defer func() { <-s.gate }()
 	case <-timer.C:
-		return reject(503, "Mac 正在处理上一段，请先核对聊天框。")
+		return reject(503, "接收端正在处理上一段，请先核对输入框。")
 	case <-ctx.Done():
 		return reject(503, "连接已中断。")
 	}

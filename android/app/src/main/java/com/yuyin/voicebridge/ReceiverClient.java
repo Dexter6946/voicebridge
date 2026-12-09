@@ -1,6 +1,7 @@
 package com.yuyin.voicebridge;
 
 import org.json.JSONException;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -10,8 +11,15 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.Proxy;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -19,25 +27,133 @@ import java.util.regex.Pattern;
 public final class ReceiverClient {
     public static final int DEFAULT_PORT = 43821;
     public static final int MAX_TEXT = 8_000;
-    public static final int MAX_PCM = 60 * 16_000 * 2;
+    public static final int MAX_PCM = PcmSpeechSegments.REQUEST_LIMIT;
+    static final int TASK_DELETION_BATCH_SIZE = 32;
 
     private static final Pattern ADDRESS = Pattern.compile("(\\d{1,3}(?:\\.\\d{1,3}){3})(?::(\\d{1,5}))?");
     private static final Pattern PAIRING_CODE = Pattern.compile("(?:[0-9]{6}|[0-9A-F]{12})");
     private static final Pattern REQUEST_ID = Pattern.compile("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
+    private static final Pattern TASK_ID = Pattern.compile("(codex|workbuddy|deepseek|zcode):[A-Za-z0-9][A-Za-z0-9:_-]{0,159}");
     private static final int MAX_RESPONSE_BYTES = 128 * 1024;
 
     public static final class Failure extends IOException {
         public final int status;
+        final String errorCode, taskId, projectId, projectTitle;
+        final boolean projectScopeKnown;
 
         public Failure(String message, int status) {
+            this(message, status, null);
+        }
+
+        private Failure(String message, int status, JSONObject reply) {
             super(message);
             this.status = status;
+            errorCode = optionalText(reply, "errorCode");
+            taskId = optionalText(reply, "taskId");
+            projectId = optionalText(reply, "projectId");
+            projectTitle = optionalText(reply, "projectTitle");
+            projectScopeKnown = reply != null && Boolean.TRUE.equals(reply.opt("projectScopeKnown"));
         }
     }
 
     private final String address;
     private final String code;
     private volatile boolean transcriptionAvailable;
+    private volatile boolean tasksAvailable;
+    private volatile boolean completionAvailable;
+    private volatile boolean taskPresenceAvailable;
+
+    enum TaskProvider {
+        CODEX("codex", "Codex"),
+        WORKBUDDY("workbuddy", "WorkBuddy"),
+        DEEPSEEK("deepseek", "DeepSeek Harness"),
+        ZCODE("zcode", "ZCode");
+
+        final String key, title;
+
+        TaskProvider(String key, String title) {
+            this.key = key;
+            this.title = title;
+        }
+
+        static TaskProvider fromKey(String key) {
+            for (TaskProvider provider : values()) {
+                if (provider.key.equals(key)) return provider;
+            }
+            return null;
+        }
+
+        static TaskProvider forTaskId(String taskId) {
+            if (taskId == null) return null;
+            Matcher match = TASK_ID.matcher(taskId);
+            return match.matches() ? fromKey(match.group(1)) : null;
+        }
+    }
+
+    static final class Task {
+        final String id, title, status, projectId, projectTitle;
+        final long updatedAt;
+        final boolean canSend;
+
+        Task(JSONObject data) {
+            id = data.optString("id", "");
+            title = data.optString("title", "");
+            status = data.optString("status", "");
+            projectId = optionalText(data, "projectId");
+            projectTitle = optionalText(data, "projectTitle");
+            updatedAt = data.optLong("updatedAt", 0);
+            canSend = data.optBoolean("canSend");
+        }
+    }
+
+    static final class TaskProject {
+        final String id, title;
+
+        TaskProject(String id, String title) {
+            this.id = id;
+            this.title = title;
+        }
+    }
+
+    static final class TaskPage {
+        final List<Task> tasks;
+        final List<TaskProject> projects;
+        final String nextCursor, source, unavailableTaskId, selectedStatus;
+        final boolean canCreateChat, agentRunning;
+
+        TaskPage(List<Task> tasks, List<TaskProject> projects, String nextCursor, String source, boolean canCreateChat,
+                String unavailableTaskId, boolean agentRunning) {
+            this(tasks, projects, nextCursor, source, canCreateChat, unavailableTaskId, agentRunning, "");
+        }
+
+        TaskPage(List<Task> tasks, List<TaskProject> projects, String nextCursor, String source, boolean canCreateChat,
+                String unavailableTaskId, boolean agentRunning, String selectedStatus) {
+            this.tasks = tasks;
+            this.projects = projects;
+            this.nextCursor = nextCursor;
+            this.source = source;
+            this.canCreateChat = canCreateChat;
+            this.unavailableTaskId = unavailableTaskId;
+            this.agentRunning = agentRunning;
+            this.selectedStatus = selectedStatus;
+        }
+    }
+
+    static final class CreatedChat {
+        final String id, title;
+        final boolean queued;
+
+        CreatedChat(String id, String title, boolean queued) {
+            this.id = id;
+            this.title = title;
+            this.queued = queued;
+        }
+    }
+
+    private static String optionalText(JSONObject data, String key) {
+        Object value = data == null ? null : data.opt(key);
+        return value instanceof String ? (String) value : "";
+    }
 
     public ReceiverClient(String address, String code) {
         this.address = normalizeAddress(address);
@@ -56,31 +172,210 @@ public final class ReceiverClient {
         JSONObject reply = request("/v1/status", null, null);
         // Existing Windows receivers support PCM and predate the optional capability field.
         transcriptionAvailable = reply.optBoolean("supportsTranscription", true);
+        tasksAvailable = reply.optBoolean("supportsTasks");
+        completionAvailable = Boolean.TRUE.equals(reply.opt("supportsCompletion"))
+                && Boolean.TRUE.equals(reply.opt("supportsScopedCompletionSubmit"));
+        taskPresenceAvailable = reply.optJSONArray("runningAgents") != null;
         return reply.optBoolean("supportsSubmit", false);
+    }
+
+    void heartbeat() throws IOException {
+        request("/v1/status", null, null);
     }
 
     public boolean supportsTranscription() {
         return transcriptionAvailable;
     }
 
+    boolean supportsTasks() {
+        return tasksAvailable;
+    }
+
+    boolean supportsTaskPresence() {
+        return taskPresenceAvailable;
+    }
+
+    EnumSet<TaskProvider> runningAgents() throws IOException {
+        JSONArray running = request("/v1/status", null, null).optJSONArray("runningAgents");
+        if (running == null) return null;
+        EnumSet<TaskProvider> result = EnumSet.noneOf(TaskProvider.class);
+        for (int i = 0; i < running.length(); i++) {
+            Object key = running.opt(i);
+            TaskProvider provider = key instanceof String ? TaskProvider.fromKey((String) key) : null;
+            if (provider != null) result.add(provider);
+        }
+        return result;
+    }
+
+    TaskPage listTasks(TaskProvider provider, String projectId, String cursor) throws IOException {
+        return listTasks(provider, projectId, cursor, null);
+    }
+
+    TaskPage listTasks(TaskProvider provider, String projectId, String cursor, String selected) throws IOException {
+        String path = "/v1/tasks?provider=" + provider.key;
+        if (!projectId.isEmpty()) {
+            path += "&project=" + URLEncoder.encode(projectId, StandardCharsets.UTF_8.name());
+        }
+        if (!cursor.isEmpty()) path += "&cursor=" + URLEncoder.encode(cursor, StandardCharsets.UTF_8.name());
+        boolean checkSelection = cursor.isEmpty() && TaskProvider.forTaskId(selected) == provider;
+        if (checkSelection) path += "&selected=" + URLEncoder.encode(selected, StandardCharsets.UTF_8.name());
+        JSONObject reply = request(path, null, null);
+        if (Boolean.FALSE.equals(reply.opt("agentRunning"))) {
+            return new TaskPage(Collections.emptyList(), null, "", "", false, "", false);
+        }
+        String unavailable = checkSelection && selected.equals(optionalText(reply, "unavailableTaskId")) ? selected : "";
+        JSONArray rows = reply.optJSONArray("tasks");
+        List<Task> tasks = new ArrayList<>();
+        if (rows != null) {
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject row = rows.optJSONObject(i);
+                if (row == null) continue;
+                Task task = new Task(row);
+                if (TaskProvider.forTaskId(task.id) == provider
+                        && !task.id.equals(unavailable)
+                        && (projectId.isEmpty() || task.projectId.isEmpty() || projectId.equals(task.projectId))
+                        && !task.title.isEmpty() && task.title.length() <= 241) tasks.add(task);
+            }
+        }
+        JSONArray groups = reply.optJSONArray("projects");
+        List<TaskProject> projects = null;
+        if (groups != null) {
+            projects = new ArrayList<>();
+            for (int i = 0; i < groups.length(); i++) {
+                JSONObject row = groups.optJSONObject(i);
+                if (row == null) continue;
+                String id = optionalText(row, "id");
+                String title = optionalText(row, "title");
+                if (!id.isEmpty() && !title.isEmpty()) projects.add(new TaskProject(id, title));
+            }
+        }
+        JSONObject selection = checkSelection ? reply.optJSONObject("selectedTaskStatus") : null;
+        String selectedStatus = selected != null && selected.equals(optionalText(selection, "id"))
+                ? optionalText(selection, "status") : "";
+        if (checkSelection && selectedStatus.isEmpty()) {
+            for (Task task : tasks) {
+                if (selected.equals(task.id)) {
+                    selectedStatus = task.status;
+                    break;
+                }
+            }
+        }
+        return new TaskPage(tasks, projects, optionalText(reply, "nextCursor"), optionalText(reply, "source"),
+                Boolean.TRUE.equals(reply.opt("canCreateChat")), unavailable, true, selectedStatus);
+    }
+
+    Set<String> readDeletedCodexTasks(List<String> taskIds) throws IOException {
+        if (taskIds.isEmpty() || taskIds.size() > TASK_DELETION_BATCH_SIZE) {
+            throw new IllegalArgumentException("待核对的聊天编号数量无效。");
+        }
+        List<String> keys = new ArrayList<>(taskIds.size());
+        for (String id : taskIds) {
+            if (TaskProvider.forTaskId(id) != TaskProvider.CODEX) {
+                throw new IllegalArgumentException("待核对的聊天编号无效。");
+            }
+            keys.add(id.substring("codex:".length()));
+        }
+        JSONObject reply = request("/v1/tasks?checkDeleted=" + String.join(",", keys), null, null);
+        JSONArray rows = reply.optJSONArray("deletedTaskIds");
+        if (rows == null) return null; // Earlier receivers can return a normal task page for this query.
+        Set<String> deleted = new LinkedHashSet<>();
+        for (int i = 0; i < rows.length(); i++) {
+            Object id = rows.opt(i);
+            if (id instanceof String && taskIds.contains(id)) deleted.add((String) id);
+        }
+        return deleted;
+    }
+
+    boolean supportsCompletion() {
+        return completionAvailable;
+    }
+
+    DesktopCompletion readDesktopCompletion() throws IOException {
+        if (!supportsCompletion()) return null;
+        return DesktopCompletion.fromReply(request("/v1/completion", null, null));
+    }
+
+    void submitDesktopCompletion(String id, String text, String token) throws IOException {
+        if (!supportsCompletion() || !DesktopCompletion.validToken(token)) {
+            throw new Failure("电脑接收端无法核对补全来源。草稿已保留。", 409);
+        }
+        final byte[] payload;
+        try {
+            payload = messageBody(id, text).put("completionToken", token)
+                    .toString().getBytes(StandardCharsets.UTF_8);
+        } catch (JSONException e) {
+            throw new Failure("无法读取补全草稿。", 400);
+        }
+        JSONObject reply = request("/v1/completion/submit", payload, "application/json");
+        if (!Boolean.TRUE.equals(reply.opt("submitted"))) {
+            throw new Failure("未收到补全草稿的提交回执，请先在电脑核对原聊天。", 0);
+        }
+    }
+
     public void send(String id, String text, boolean submit) throws IOException {
+        deliver(id, text, submit, null);
+    }
+
+    boolean sendTask(String id, String text, String taskId) throws IOException {
+        if (TaskProvider.forTaskId(taskId) == null) {
+            throw new Failure("任务编号无效，请重新选择任务。", 400);
+        }
+        return deliver(id, text, true, taskId);
+    }
+
+    CreatedChat createChat(String id, String text, String provider, String projectId) throws IOException {
+        TaskProvider requested = TaskProvider.fromKey(provider);
+        if (requested == null) {
+            throw new Failure("Agent 无效，请重新选择。", 400);
+        }
+        JSONObject reply;
+        try {
+            JSONObject body = messageBody(id, text).put("provider", provider);
+            if (projectId != null) body.put("projectId", projectId);
+            reply = request("/v1/tasks/new", body.toString().getBytes(StandardCharsets.UTF_8), "application/json");
+        } catch (JSONException e) {
+            throw new Failure("无法读取草稿。", 400);
+        }
+        String taskId = optionalText(reply, "taskId");
+        String title = optionalText(reply, "title");
+        if (!Boolean.TRUE.equals(reply.opt("accepted")) || TaskProvider.forTaskId(taskId) != requested
+                || title.trim().isEmpty() || title.length() > 241) {
+            throw new Failure("未收到新聊天回执，请先在电脑核对。", 0);
+        }
+        return new CreatedChat(taskId, title, reply.optBoolean("queued"));
+    }
+
+    private JSONObject messageBody(String id, String text) throws Failure, JSONException {
         if (id == null || !REQUEST_ID.matcher(id).matches()) {
             throw new Failure("发送编号无效，请重新打开草稿。", 400);
         }
         if (text == null || text.trim().isEmpty() || text.length() > MAX_TEXT) {
             throw new Failure("请输入 1 到 8000 个字符。", 400);
         }
+        return new JSONObject().put("id", id).put("text", text);
+    }
+
+    private boolean deliver(String id, String text, boolean submit, String taskId) throws IOException {
         byte[] payload;
         try {
-            payload = new JSONObject().put("id", id).put("text", text).toString().getBytes(StandardCharsets.UTF_8);
+            JSONObject body = messageBody(id, text);
+            if (taskId != null) body.put("taskId", taskId);
+            payload = body.toString().getBytes(StandardCharsets.UTF_8);
         } catch (JSONException e) {
             throw new Failure("无法读取草稿。", 400);
         }
-        JSONObject reply = request(submit ? "/v1/dictation/submit" : "/v1/dictation",
-                payload, "application/json");
+        String path = taskId != null ? "/v1/tasks/message" : submit ? "/v1/dictation/submit" : "/v1/dictation";
+        JSONObject reply = request(path, payload, "application/json");
+        if (taskId != null) {
+            if (!reply.optBoolean("accepted")) {
+                throw new Failure("未收到任务回执，请先在电脑核对该任务。", 0);
+            }
+            return reply.optBoolean("queued");
+        }
         if (submit && !reply.optBoolean("submitted", false)) {
             throw new Failure("未收到提交确认，请先核对电脑上的聊天窗口。", 0);
         }
+        return false;
     }
 
     public String transcribe(byte[] pcm) throws IOException {
@@ -140,7 +435,8 @@ public final class ReceiverClient {
             connection.setInstanceFollowRedirects(false);
             connection.setUseCaches(false);
             connection.setConnectTimeout(4_000);
-            connection.setReadTimeout("/v1/transcribe".equals(path) ? 70_000 : 8_000);
+            boolean waitForTask = path.startsWith("/v1/tasks") || "/v1/completion/submit".equals(path);
+            connection.setReadTimeout("/v1/transcribe".equals(path) ? 70_000 : waitForTask ? 20_000 : 8_000);
             connection.setRequestMethod(body == null ? "GET" : "POST");
             connection.setRequestProperty("Authorization", "Bearer " + code);
             connection.setRequestProperty("Accept", "application/json");
@@ -156,12 +452,13 @@ public final class ReceiverClient {
             try (InputStream response = status >= 400 ? connection.getErrorStream() : connection.getInputStream()) {
                 JSONObject reply = readReply(response);
                 boolean ok = (Boolean) reply.opt("ok");
-                if (status == 200 && ok) {
+                if (ok && (status == 200 || status == 202
+                        && ("/v1/tasks/message".equals(path) || "/v1/tasks/new".equals(path)))) {
                     return reply;
                 }
                 Object message = reply.opt("error");
                 throw new Failure(message instanceof String && !((String) message).isEmpty()
-                        ? (String) message : "电脑接收失败，请重试。", status >= 400 ? status : 0);
+                        ? (String) message : "电脑接收失败，请重试。", status >= 400 ? status : 0, reply);
             }
         } catch (Failure failure) {
             throw failure;

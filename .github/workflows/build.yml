@@ -48,6 +48,7 @@ jobs:
           cache-dependency-path: macos/go.sum
       - name: Check protocol and build both app bundles
         run: |
+          (cd ../agents && go test ./...)
           go test ./...
           go run ./cmd/package
       - name: Start the receiver on macOS and verify pairing
@@ -60,9 +61,10 @@ jobs:
             *) exit 1 ;;
           esac
           stage=$(mktemp -d)
-          unzip -q "../dist/VoiceBridge-0.2.1-macos-${arch}.zip" -d "$stage"
-          plist="$stage/VoiceBridge.app/Contents/Info.plist"
-          binary="$stage/VoiceBridge.app/Contents/MacOS/VoiceBridge"
+          version=$(plutil -extract CFBundleShortVersionString raw -o - Info.plist)
+          unzip -q "../dist/VoiceBridge-${version}-macos-${arch}.zip" -d "$stage"
+          plist="$stage/VibeVoidge.app/Contents/Info.plist"
+          binary="$stage/VibeVoidge.app/Contents/MacOS/VoiceBridge"
           plutil -lint "$plist"
           test -x "$binary"
           "$binary" -no-open > "$stage/receiver.log" 2>&1 &
@@ -81,7 +83,7 @@ jobs:
           port=$(printf '%s\n' "$page" | sed -nE 's@.*<code>http://[0-9.]+:([0-9]+)</code>.*@\1@p')
           endpoint="http://127.0.0.1:${port:-43821}/v1/status"
           reply=$(curl --fail --silent --show-error -H "Authorization: Bearer $code" "$endpoint")
-          [[ "$reply" == *'"ok":true'* && "$reply" == *'"supportsTranscription":false'* ]]
+          [[ "$reply" == *'"ok":true'* && "$reply" == *'"supportsTranscription":false'* && "$reply" == *'"supportsTasks":true'* ]]
           [[ "$(curl --silent --show-error -o /dev/null -w '%{http_code}' "$endpoint")" == 401 ]]
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

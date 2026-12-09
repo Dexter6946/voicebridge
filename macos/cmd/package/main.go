@@ -1,4 +1,4 @@
-// Command package builds and bundles the macOS app from macos/ on any Go host.
+// Command package builds macOS receiver archives from macos/ on any Go host.
 package main
 
 import (
@@ -17,10 +17,12 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	"voicebridge/mac/internal/appbundle"
 )
 
 func main() {
-	output := flag.String("out", "../dist", "directory for the two macOS ZIPs")
+	output := flag.String("out", "../dist", "directory for packaged receivers")
 	flag.Parse()
 	if err := run(*output); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -36,7 +38,11 @@ func run(output string) error {
 	if err != nil {
 		return err
 	}
-	icon, err := appIcon("../harmony/AppScope/resources/base/media/app_icon.png")
+	version, err := appbundle.Version(plist)
+	if err != nil {
+		return err
+	}
+	icon, err := appIcon("app_icon.png")
 	if err != nil {
 		return err
 	}
@@ -62,7 +68,7 @@ func run(output string) error {
 		if err := compile(arch, binaryPath); err != nil {
 			return err
 		}
-		path := filepath.Join(output, "VoiceBridge-0.2.1-macos-"+arch+".zip")
+		path := filepath.Join(output, "VoiceBridge-"+version+"-macos-"+arch+".zip")
 		if err := appZip(path, binaryPath, plist, icon, license, notices, runtimeLicense); err != nil {
 			return err
 		}
@@ -72,19 +78,8 @@ func run(output string) error {
 }
 
 func compile(arch, path string) error {
-	goName := "go"
-	if runtime.GOOS == "windows" {
-		goName += ".exe"
-	}
-	cmd := exec.Command(filepath.Join(runtime.GOROOT(), "bin", goName), "build", "-trimpath", "-ldflags=-s -w", "-o", path, ".")
-	env := slices.DeleteFunc(os.Environ(), func(value string) bool {
-		key, _, _ := strings.Cut(strings.ToUpper(value), "=")
-		return key == "GOOS" || key == "GOARCH" || key == "CGO_ENABLED"
-	})
-	cmd.Env = append(env, "GOOS=darwin", "GOARCH="+arch, "CGO_ENABLED=0")
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("build macOS %s: %w", arch, err)
+	if err := crossBuild("darwin", arch, path); err != nil {
+		return err
 	}
 	file, err := macho.Open(path)
 	if err != nil {
@@ -101,6 +96,28 @@ func compile(arch, path string) error {
 	return nil
 }
 
+func goTool() string {
+	name := "go"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	return filepath.Join(runtime.GOROOT(), "bin", name)
+}
+
+func crossBuild(goos, arch, path string) error {
+	cmd := exec.Command(goTool(), "build", "-trimpath", "-ldflags=-s -w", "-o", path, ".")
+	env := slices.DeleteFunc(os.Environ(), func(value string) bool {
+		key, _, _ := strings.Cut(strings.ToUpper(value), "=")
+		return key == "GOOS" || key == "GOARCH" || key == "CGO_ENABLED"
+	})
+	cmd.Env = append(env, "GOOS="+goos, "GOARCH="+arch, "CGO_ENABLED=0")
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("build %s %s: %w", goos, arch, err)
+	}
+	return nil
+}
+
 func appIcon(path string) ([]byte, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -108,7 +125,7 @@ func appIcon(path string) ([]byte, error) {
 	}
 	config, err := png.DecodeConfig(bytes.NewReader(data))
 	if err != nil || config.Width != 512 || config.Height != 512 {
-		return nil, errors.New("expected a 512 × 512 shared app icon")
+		return nil, errors.New("expected a 512 × 512 macOS app icon")
 	}
 	buf := bytes.NewBuffer(make([]byte, 0, 16+len(data)))
 	buf.WriteString("icns")
@@ -127,7 +144,7 @@ func appZip(path, binaryPath string, plist, icon, license, notices, runtimeLicen
 	defer os.Remove(file.Name())
 	defer file.Close()
 	archive := zip.NewWriter(file)
-	const app = "VoiceBridge.app/Contents/"
+	const app = "VibeVoidge.app/Contents/"
 	entries := []struct {
 		name string
 		data []byte

@@ -52,7 +52,9 @@ public final class MicBubble extends Service {
     }
 
     private void updateLabel() {
-        button.setContentDescription(foreground.get() == null ? "打开语音投递听写" : "收起语音投递，返回上个应用");
+        String appName = getString(R.string.app_name);
+        button.setContentDescription(
+                foreground.get() == null ? "打开 " + appName + " 听写" : "收起 " + appName + "，返回上个应用");
     }
 
     @Override
@@ -92,7 +94,7 @@ public final class MicBubble extends Service {
             Notification note =
                     new Notification.Builder(this, "voice_shortcut")
                             .setSmallIcon(R.drawable.ic_mic)
-                            .setContentTitle("语音投递")
+                            .setContentTitle(getString(R.string.app_name))
                             .setContentText("悬浮麦克风已开启")
                             .setContentIntent(open)
                             .addAction(new Notification.Action.Builder(null, "关闭", stop).build())

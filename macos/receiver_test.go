@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,15 +12,20 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"voicebridge/agents"
 )
 
 type testDesktop struct {
 	calls             int
 	value             string
 	uncertain, refuse bool
+	agents            []string
 }
 
-func (d *testDesktop) ready() bool { return !d.refuse }
+func (d *testDesktop) ready() bool             { return !d.refuse }
+func (d *testDesktop) supportsSubmit() bool    { return true }
+func (d *testDesktop) runningAgents() []string { return d.agents }
 func (d *testDesktop) insert(_ context.Context, v string, submit bool) result {
 	d.calls++
 	d.value = v
@@ -53,6 +59,96 @@ func request(t *testing.T, s http.Handler, method, path, code, data string) *htt
 }
 
 const testID = "9f70f537-dfec-43bb-82c4-f88cd4df0ab4"
+
+func TestTaskRoutesUsePairingAndNeverInsertIntoFocusedApp(t *testing.T) {
+	d := &testDesktop{}
+	s := testReceiver(t, d)
+	s.agents = agents.New()
+	t.Cleanup(s.agents.Close)
+	if got := request(t, s, "GET", "/v1/tasks?provider=codex", "123456", "").Code; got != 401 {
+		t.Fatalf("unauthenticated task list returned %d", got)
+	}
+	for _, path := range []string{agents.MessagePath, agents.NewChatPath} {
+		if got := request(t, s, "POST", path, "123456", body("invalid target")).Code; got != 401 {
+			t.Fatalf("unauthenticated task path %q returned %d", path, got)
+		}
+		if got := request(t, s, "POST", path, s.code, body("invalid target")).Code; got != 400 || d.calls != 0 {
+			t.Fatalf("invalid target on %q returned %d, focused app calls = %d", path, got, d.calls)
+		}
+	}
+	w := request(t, s, "GET", "/v1/status", s.code, "")
+	if !strings.Contains(w.Body.String(), `"supportsTasks":true`) {
+		t.Fatal("missing task capability")
+	}
+	if got := request(t, s, "GET", "/v1/tasks?provider=unknown", s.code, "").Code; got != 404 {
+		t.Fatalf("task list route = %d", got)
+	}
+}
+
+func TestTaskDirectoryRequiresRunningDesktopAgent(t *testing.T) {
+	d := &testDesktop{}
+	s := testReceiver(t, d)
+	if w := request(t, s, "GET", "/v1/status", s.code, ""); strings.Contains(w.Body.String(), "runningAgents") {
+		t.Fatalf("status without tasks exposed desktop presence: %s", w.Body)
+	}
+	s.agents = agents.NewWithDesktopPresence(s.agentIsRunning)
+	t.Cleanup(s.agents.Close)
+	if w := request(t, s, "GET", "/v1/status", "123456", ""); w.Code != 401 ||
+		strings.Contains(w.Body.String(), "runningAgents") {
+		t.Fatalf("unauthenticated status exposed desktop presence: %d %s", w.Code, w.Body)
+	}
+	if w := request(t, s, "GET", "/v1/status", s.code, ""); !strings.Contains(w.Body.String(), `"runningAgents":[]`) {
+		t.Fatalf("status missing empty presence array: %s", w.Body)
+	}
+	d.agents = []string{"codex", "zcode"}
+	if w := request(t, s, "GET", "/v1/status", s.code, ""); !strings.Contains(w.Body.String(), `"runningAgents":["codex","zcode"]`) {
+		t.Fatalf("status missing current desktop apps: %s", w.Body)
+	}
+	w := request(t, s, "GET", "/v1/tasks?provider=workbuddy&project=p&cursor=c&selected=workbuddy%3Aa", s.code, "")
+	if w.Code != 200 {
+		t.Fatalf("paused directory status = %d", w.Code)
+	}
+	var paused map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &paused); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"tasks", "projects"} {
+		if rows, ok := paused[name].([]any); !ok || len(rows) != 0 {
+			t.Fatalf("paused %s were not an empty array: %s", name, w.Body)
+		}
+	}
+	if paused["ok"] != true || paused["agentRunning"] != false || paused["canCreateChat"] != false ||
+		paused["unavailableTaskId"] != nil || paused["selectedTaskStatus"] != nil {
+		t.Fatalf("paused directory response lost the selected chat distinction: %s", w.Body)
+	}
+	for path, want := range map[string]int{
+		"/v1/tasks?provider=workbuddy&provider=workbuddy": 400,
+		"/v1/tasks?provider=workbuddy&selected=codex%3Aa": 400,
+		"/v1/tasks?provider=unknown":                      404,
+		"/v1/tasks?checkDeleted=a&provider=workbuddy":     400,
+	} {
+		if w := request(t, s, "GET", path, s.code, ""); w.Code != want {
+			t.Errorf("invalid request %q returned %d, want %d", path, w.Code, want)
+		}
+	}
+}
+
+func TestDesktopAgentBundleExcludesCLIAndHelpers(t *testing.T) {
+	for executable, want := range map[string]string{
+		"/Applications/Codex.app/Contents/MacOS/Codex":                                             "codex",
+		"/Applications/DeepSeek Harness.app/Contents/MacOS/electron":                               "deepseek",
+		"/Users/me/Applications/WorkBuddy.app/Contents/MacOS/WorkBuddy-app":                        "workbuddy",
+		"/private/var/translocated/ZCode.app/Contents/MacOS/ZCode":                                 "zcode",
+		"/Applications/WorkBuddy.app/Contents/Resources/bin/workbuddy":                             "",
+		"/Applications/Codex.app/Contents/Frameworks/Codex Helper.app/Contents/MacOS/Codex Helper": "",
+		"/opt/homebrew/bin/codex":                                                                  "",
+		"relative/Codex.app/Contents/MacOS/Codex":                                                  "",
+	} {
+		if got, _ := desktopAgentBundle(executable); got != want {
+			t.Errorf("provider for %q = %q, want %q", executable, got, want)
+		}
+	}
+}
 
 func body(text string) string {
 	b, _ := json.Marshal(map[string]string{"id": testID, "text": text})
@@ -184,6 +280,13 @@ func TestPanelBoundaries(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), s.code) || strings.Contains(w.Body.String(), s.review) || !strings.Contains(w.Body.String(), "&lt;script&gt;") {
 		t.Fatal("local review and escaping")
 	}
+	platform := "Mac"
+	if linuxHost {
+		platform = "Linux"
+	}
+	if version == "" || !strings.Contains(w.Body.String(), platform+" 接收端 · v"+version) {
+		t.Fatalf("control panel is missing the %s receiver version %q", platform, version)
+	}
 	for _, token := range []string{"wrong", p.csrf} {
 		r = httptest.NewRequest("POST", "/clear", strings.NewReader(url.Values{"csrf": {token}}.Encode()))
 		r.Host = p.address
@@ -197,5 +300,80 @@ func TestPanelBoundaries(t *testing.T) {
 		if w.Code != 403 || s.review == "" {
 			t.Fatal("foreign write")
 		}
+	}
+}
+
+func TestPairedPhonePresence(t *testing.T) {
+	s := testReceiver(t, &testDesktop{})
+	s.setStatus("已写入草稿")
+	local := &net.TCPAddr{IP: net.ParseIP("192.0.2.10"), Port: 43821}
+	const phone = "192.0.2.20:1234"
+	status := func(remote, path, code, data string) int {
+		r := httptest.NewRequest(http.MethodGet, path, strings.NewReader(data))
+		r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, local))
+		r.RemoteAddr = remote
+		r.Header.Set("Authorization", "Bearer "+code)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		return w.Code
+	}
+	for _, host := range []string{"127.0.0.1:1234", "[::ffff:127.0.0.1]:1234", "192.0.2.10:1234"} {
+		if status(host, "/v1/status", s.code, "") != 200 || s.phoneConnected(time.Now()) {
+			t.Fatalf("local health check %s marked the phone connected", host)
+		}
+	}
+	if status(phone, "/v1/status", "000041", "") != 401 ||
+		status(phone, "/v1/status", s.code, "body") != 400 ||
+		status(phone, "/missing", s.code, "") != 404 || s.phoneConnected(time.Now()) {
+		t.Fatal("unauthenticated or unsuccessful requests marked the phone connected")
+	}
+	if status(phone, "/v1/status", s.code, "") != 200 || !s.phoneConnected(time.Now()) || s.lastStatus != "已写入草稿" {
+		t.Fatal("paired heartbeat should connect without replacing receiver activity")
+	}
+	firstSeen := s.phoneSeenAt
+	if !s.phoneConnected(firstSeen.Add(phonePresenceTimeout-time.Nanosecond)) ||
+		s.phoneConnected(firstSeen.Add(phonePresenceTimeout)) {
+		t.Fatal("phone presence does not expire at the heartbeat timeout")
+	}
+	if status("192.0.2.10:1234", "/v1/status", s.code, "") != 200 ||
+		status(phone, "/v1/status", "000041", "") != 401 || s.phoneSeenAt != firstSeen {
+		t.Fatal("local or rejected request extended the phone presence")
+	}
+	s.phoneSeenAt = firstSeen.Add(-phonePresenceTimeout)
+	if status(phone, "/v1/status", s.code, "") != 200 || !s.phoneConnected(time.Now()) {
+		t.Fatal("successful heartbeat did not restore the connected state")
+	}
+}
+
+func TestControlPagePhoneState(t *testing.T) {
+	s := testReceiver(t, &testDesktop{})
+	p := panel{s: s, address: "127.0.0.1:43820", csrf: "local-only", port: 43821}
+	serve := func(path, host, remote string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.Host, r.RemoteAddr = host, remote
+		w := httptest.NewRecorder()
+		p.ServeHTTP(w, r)
+		return w
+	}
+	if serve("/connection", p.address, "192.0.2.4:1234").Code != 403 ||
+		serve("/connection", "wrong.test:43820", "127.0.0.1:1234").Code != 403 ||
+		request(t, s, http.MethodGet, "/connection", s.code, "").Code != 404 {
+		t.Fatal("control connection status exposed outside the local control origin")
+	}
+	if w := serve("/", p.address, "127.0.0.1:1234"); !strings.Contains(w.Body.String(), "手机未连接") ||
+		!strings.Contains(w.Header().Get("Content-Security-Policy"), "connect-src 'self'") {
+		t.Fatal("control page should start offline and allow same-origin polling")
+	}
+	s.phoneSeenAt = time.Now()
+	if w := serve("/connection", p.address, "127.0.0.1:1234"); w.Code != 200 ||
+		w.Body.String() != `{"connected":true}` || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unexpected local connection status: %d %s", w.Code, w.Body)
+	}
+	if w := serve("/", p.address, "127.0.0.1:1234"); !strings.Contains(w.Body.String(), `class="phone-connected">手机已连接`) {
+		t.Fatal("control page does not render the connected badge")
+	}
+	s.phoneSeenAt = time.Now().Add(-phonePresenceTimeout)
+	if w := serve("/connection", p.address, "127.0.0.1:1234"); w.Body.String() != `{"connected":false}` {
+		t.Fatal("control status remained connected after expiration")
 	}
 }

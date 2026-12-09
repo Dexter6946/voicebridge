@@ -6,24 +6,28 @@
 
 **鸿蒙版需在华为应用市场（AppGallery）下载。** 在鸿蒙设备上打开应用市场，搜索「Vibe 声桥」并安装。
 
-按设备选择预览安装包。[安卓、Windows 和 macOS 预览](https://github.com/Dexter6946/voicebridge/releases/tag/v2026.12.06.1) · [Linux 预览](https://github.com/Dexter6946/voicebridge/releases/tag/v2026.12.06)
+按设备选择预览安装包。[Android 发布页](https://github.com/Dexter6946/voicebridge/releases/tag/android-v0.2.14) · [macOS 发布页](https://github.com/Dexter6946/voicebridge/releases/tag/macos-v0.2.12) · [历史跨平台预览](https://github.com/Dexter6946/voicebridge/releases/tag/v2026.12.06.1) · [Linux 预览](https://github.com/Dexter6946/voicebridge/releases/tag/v2026.12.06)
 
 | 平台 | 预览版本 | 用途 | 下载 |
 | --- | --- | --- | --- |
-| Android 8.0 及以上 | 0.2.12 | 手机发送端 | [调试签名 APK](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06.1/VoiceBridge-0.2.12-android-debug.apk) |
+| Android 8.0 及以上 | 0.2.14 | 手机发送端 | [调试签名 APK](https://github.com/Dexter6946/voicebridge/releases/download/android-v0.2.14/VoiceBridge-0.2.14-android-debug.apk) |
 | Windows | 0.2.27 | 电脑接收端 | [ZIP](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06.1/VoiceBridge-0.2.27-windows.zip) |
-| macOS 13 及以上 | 0.2.10 | 电脑接收端 | [Apple 芯片 DMG](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06.1/VoiceBridge-0.2.10-macos-arm64-adhoc.dmg) · [Intel DMG](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06.1/VoiceBridge-0.2.10-macos-amd64-adhoc.dmg) |
+| macOS 13 及以上 | 0.2.12 | 电脑接收端 | [Apple 芯片 ZIP](https://github.com/Dexter6946/voicebridge/releases/download/macos-v0.2.12/VoiceBridge-0.2.12-macos-arm64.zip) · [Intel ZIP](https://github.com/Dexter6946/voicebridge/releases/download/macos-v0.2.12/VoiceBridge-0.2.12-macos-amd64.zip) |
 | Linux | 0.1.0 | 电脑接收端 | [x86-64](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06/VoiceBridge-0.1.0-linux-amd64.tar.gz) · [ARM64](https://github.com/Dexter6946/voicebridge/releases/download/v2026.12.06/VoiceBridge-0.1.0-linux-arm64.tar.gz) |
 
 鸿蒙端当前开发版本为 **0.2.55**，可安装版本以应用市场显示为准。
 
 ## 连接电脑并开始听写
 
-1. 在 Windows 完整解压接收端 ZIP，将 `VoiceBridge.exe` 与 `VoiceBridgeAgent.exe` 保留在同一目录，再打开 `VoiceBridge.exe`。在 macOS 双击对应芯片的临时签名 DMG，把 `VibeVoidge.app` 拖到「应用程序」，再双击应用。首次遇到 Apple 无法验证的提醒时，打开「系统设置 → 隐私与安全性」，找到 VibeVoidge，点「仍要打开」，再按系统提示确认并输入这台 Mac 的管理员密码。在 Linux 解压对应架构的包后运行 `./VoiceBridge`。接收端会显示连接地址和配对码。
-2. 手机与电脑连接同一可互访的可信 Wi-Fi。在手机的电脑连接页填写接收端显示的完整地址（含端口）和六位配对码。接收端重启后使用新码。
+1. 在 Windows 完整解压接收端 ZIP，将 `VoiceBridge.exe` 与 `VoiceBridgeAgent.exe` 保留在同一目录，再打开 `VoiceBridge.exe`。在 macOS 解压对应芯片的 ZIP，把 `VibeVoidge.app` 拖到当前用户可写的「应用程序」目录，再打开应用。Mac ZIP 为预览包。 在 Linux 解压对应架构的包后运行 `./VoiceBridge`。接收端会显示连接地址和配对码。
+2. 手机与电脑连接同一可互访的可信 Wi-Fi。在手机的电脑连接页填写接收端显示的完整地址（含端口）和六位配对码。如果接收端显示了新配对码，请更新手机保存的配对。
 3. 在手机上开始听写，结束后校对草稿。使用「电脑当前输入框」时，在电脑聚焦目标输入框，再从手机发送。macOS 需要在「系统设置 → 隐私与安全性 → 辅助功能」中为接收端授权，才能直接写入输入框。
 
 Android 可使用系统语音识别和悬浮麦克风。鸿蒙支持点击听写和按住听写，也可通过智慧多窗或支持闪控球的设备打开听写页。手机上可保存和插入常用语。
+
+### macOS 更新
+
+从 0.2.11 或更早版本升级时，先在浏览器控制页退出旧接收端，解压 ZIP 并替换旧应用。首次打开新版时重新配对一次。0.2.12 起，接收端在后台下载并校验新版。控制页提示更新就绪后，点击「退出接收端」即可安装，后续更新沿用手机配对。
 
 ### Linux 草稿写入
 
@@ -43,7 +47,13 @@ Android 可使用系统语音识别和悬浮麦克风。鸿蒙支持点击听写
 
 ## 公开源码与构建
 
-本仓库公开的程序源码基于 [`5124031`](https://github.com/Dexter6946/voicebridge/commit/512403159cbbdae0f3f6711aa9d3d659a0c73138)。各发布页的自动生成源码归档对应各自标签所指的公开提交。安卓 0.2.11 和 Linux 0.1.0 安装包来自开发工作区。按照公开源码构建 Android、Windows、macOS 或鸿蒙版，可查阅 [原版构建与调试说明](https://github.com/Dexter6946/voicebridge/blob/512403159cbbdae0f3f6711aa9d3d659a0c73138/README.md#构建和安装)。
+本仓库包含 Android 0.2.14 和 macOS 0.2.12 的源码。GitHub 自动生成的 Source code 归档对应发布标签，发布说明中的源码链接指向对应版本的提交。
+
+- **Android**。安装 JDK 17 和 Android SDK API 36。在 `android` 下运行 `./gradlew :app:assembleDebug`，Windows 使用 `gradlew.bat :app:assembleDebug`。APK 输出到 `android/app/build/outputs/apk/debug/`。
+- **macOS**。安装 Go 1.25 或更新版本。在 `macos` 下运行 `go test ./...`，再运行 `go run ./cmd/package`。Apple 芯片和 Intel 的 ZIP 输出到 `dist/`。
+- **macOS 更新清单**。发布者可在 Windows 上使用项目的签名密钥运行 `windows/publish-update.ps1`，为两种架构生成签名清单。发布 ZIP 后，将清单放入 `macos-updates` 分支根目录。
+
+Windows 和鸿蒙版本的构建方式见原版说明。 [原版构建与调试说明](https://github.com/Dexter6946/voicebridge/blob/512403159cbbdae0f3f6711aa9d3d659a0c73138/README.md#构建和安装)
 
 ## 许可证
 
