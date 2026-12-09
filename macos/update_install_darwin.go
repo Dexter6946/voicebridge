@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -17,9 +18,11 @@ import (
 )
 
 const (
-	macInstallMode         = "--install-mac-update"
-	macInstallHelperPrefix = "install-helper-"
-	macInstallProblemFile  = "install-error.txt"
+	macInstallMode            = "--install-mac-update"
+	macInstallHelperPrefix    = "install-helper-"
+	macInstallProblemFile     = "install-error.txt"
+	macDeveloperIDRequirement = `anchor apple generic and identifier "` + macUpdateBundleID +
+		`" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists`
 )
 
 // Keep this end open until the receiver process exits. The helper cannot install before EOF.
@@ -121,15 +124,22 @@ func launchMacUpdate(bundle, cache string) error {
 	if err != nil {
 		return err
 	}
-	helper := filepath.Join(helperDir, macUpdateExecutable)
+	helperBundle := filepath.Join(helperDir, macUpdateAppName)
+	helper := macUpdateBundleExecutable(helperBundle)
 	launched := false
 	defer func() {
 		if !launched {
-			_ = os.Remove(helper)
-			_ = os.Remove(helperDir)
+			_ = os.RemoveAll(helperDir)
 		}
 	}()
-	if err := copyMacInstallHelper(macUpdateBundleExecutable(bundle), helper); err != nil {
+	// Preserve the bundle around the helper executable so macOS can validate its sealed resources.
+	if err := copyMacUpdateHelperBundle(bundle, helperBundle); err != nil {
+		err = fmt.Errorf("无法复制完整的接收端应用以启动更新：%w", err)
+		recordMacInstallProblem(cache, err)
+		return err
+	}
+	if err := verifyMacDeveloperID(helperBundle); err != nil {
+		recordMacInstallProblem(cache, err)
 		return err
 	}
 	readEnd, writeEnd, err := os.Pipe()
@@ -160,18 +170,19 @@ func launchMacUpdate(bundle, cache string) error {
 	return nil
 }
 
-func copyMacInstallHelper(source, destination string) error {
-	input, err := os.Open(source)
-	if err != nil {
-		return err
+func verifyMacDeveloperID(bundle string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "/usr/bin/codesign", "--verify", "--deep", "--strict",
+		"-R="+macDeveloperIDRequirement, bundle).CombinedOutput()
+	if err == nil {
+		return nil
 	}
-	defer input.Close()
-	output, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0700)
-	if err != nil {
-		return err
+	detail := strings.TrimSpace(string(output))
+	if detail == "" {
+		return fmt.Errorf("无法验证接收端的 Developer ID 签名：%w", err)
 	}
-	_, copied := io.Copy(output, input)
-	return errors.Join(copied, output.Close())
+	return fmt.Errorf("接收端的 Developer ID 签名未通过验证：%s", detail)
 }
 
 func handleMacUpdateInstall(args []string) (bool, error) {
@@ -185,17 +196,17 @@ func handleMacUpdateInstall(args []string) (bool, error) {
 	pid, pidErr := strconv.Atoi(args[3])
 	expectedCache, cacheErr := macReceiverUpdateCache(bundle)
 	helper, helperErr := os.Executable()
-	helperDir := filepath.Dir(helper)
+	helperBundle := filepath.Dir(filepath.Dir(filepath.Dir(helper)))
+	helperDir := filepath.Dir(helperBundle)
 	if pidErr != nil || pid < 2 || cacheErr != nil || expectedCache != cache || helperErr != nil ||
 		filepath.Dir(helperDir) != cache || !strings.HasPrefix(filepath.Base(helperDir), macInstallHelperPrefix) ||
-		filepath.Base(helper) != macUpdateExecutable {
+		filepath.Base(helperBundle) != macUpdateAppName || helper != macUpdateBundleExecutable(helperBundle) {
 		return true, errors.New("无法验证接收端更新进程。")
 	}
-	defer os.Remove(helperDir)
-	defer os.Remove(helper)
 	if err := macUpdateCacheReady(cache); err != nil {
 		return true, err
 	}
+	defer os.RemoveAll(helperDir)
 	if err := waitForMacUpdateParent(pid); err != nil {
 		recordMacInstallProblem(cache, err)
 		return true, err
@@ -277,6 +288,9 @@ func installMacUpdate(bundle, cache string) error {
 		return err
 	}
 	if _, err := validateMacUpdateBundle(stagedBundle, release.Version, release.Arch); err != nil {
+		return err
+	}
+	if err := verifyMacDeveloperID(stagedBundle); err != nil {
 		return err
 	}
 	if err := atomicSwapMacUpdate(stagedBundle, bundle, installed); err != nil {

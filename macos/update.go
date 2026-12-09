@@ -28,9 +28,9 @@ import (
 )
 
 const (
-	macUpdateFeed              = "https://raw.githubusercontent.com/Dexter6946/voicebridge/macos-updates/macos-%s-update.json"
+	macUpdateFeed              = "https://raw.githubusercontent.com/Dexter6946/voicebridge/macos-updates/macos-%s-signed-update.json"
 	macUpdateReleasePath       = "/Dexter6946/voicebridge/releases/download/"
-	macUpdatePendingFile       = "pending.json"
+	macUpdatePendingFile       = "pending-signed.json"
 	macUpdateManifestSizeLimit = 16 << 10
 	macUpdatePackageSizeLimit  = 256 << 20
 )

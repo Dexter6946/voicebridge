@@ -115,6 +115,7 @@ function Assert-MacBundle($entries, [string] $version, [string] $arch) {
     $expected = @{
         CFBundleExecutable = 'VoiceBridge'
         CFBundleIdentifier = 'com.yuyin.voicebridge.mac'
+        CFBundlePackageType = 'APPL'
         CFBundleShortVersionString = $version
     }
     foreach ($key in $expected.Keys) {
@@ -130,7 +131,8 @@ function Get-ReleaseInfo($zipFile, [string] $version, [string] $arch, [string] $
         $sizeLimit = 256MB
         $required = @('VibeVoidge.app/Contents/Info.plist', 'VibeVoidge.app/Contents/MacOS/VoiceBridge',
             'VibeVoidge.app/Contents/Resources/VoiceBridge.icns', 'VibeVoidge.app/Contents/Resources/LICENSE.txt',
-            'VibeVoidge.app/Contents/Resources/THIRD_PARTY_NOTICES.txt', 'VibeVoidge.app/Contents/Resources/LICENSE-Go.txt')
+            'VibeVoidge.app/Contents/Resources/THIRD_PARTY_NOTICES.txt', 'VibeVoidge.app/Contents/Resources/LICENSE-Go.txt',
+            'VibeVoidge.app/Contents/_CodeSignature/CodeResources', 'VibeVoidge.app/Contents/CodeResources')
         $optional = @()
     } else {
         $sizeLimit = 512MB
@@ -160,6 +162,9 @@ function Get-ReleaseInfo($zipFile, [string] $version, [string] $arch, [string] $
             if ((($entry.ExternalAttributes -shr 16) -band 0xf000) -eq 0xa000 -or
                 ($entry.ExternalAttributes -band 0x400) -ne 0 -or $entries.ContainsKey($name)) {
                 throw "Link or duplicate ZIP entry: $($entry.FullName)"
+            }
+            if ($arch -and (($entry.ExternalAttributes -shr 16) -band 0xf000) -ne 0x8000) {
+                throw "Expected a regular macOS bundle member: $($entry.FullName)"
             }
             if ($entry.Length -gt $sizeLimit - $expandedSize) { throw 'The expanded ZIP exceeds the update size limit.' }
             $expandedSize += $entry.Length
@@ -212,7 +217,7 @@ try {
         $manifestName = 'windows-update.json'
     } elseif ($zip.Name -cmatch "\AVoiceBridge-$versionPattern-macos-(amd64|arm64)\.zip\z") {
         $arch = $Matches[2]
-        $manifestName = "macos-$arch-update.json"
+        $manifestName = "macos-$arch-signed-update.json"
         $macPublicKeyPath = Join-Path $PSScriptRoot '../macos/update-public-key.xml'
         if ([IO.File]::ReadAllText($macPublicKeyPath).Trim() -cne $publicKey) {
             throw 'The local signing key does not match the macOS updater public key.'

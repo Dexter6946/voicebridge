@@ -17,6 +17,8 @@ const (
 	macUpdateAppName       = "VibeVoidge.app"
 	macUpdateBundleID      = "com.yuyin.voicebridge.mac"
 	macUpdateExecutable    = "VoiceBridge"
+	macUpdateResourceSeal  = "Contents/_CodeSignature/CodeResources"
+	macUpdateNotaryTicket  = "Contents/CodeResources"
 	maxMacUpdatePlistBytes = 64 << 10
 	maxMacExpandedBytes    = 256 << 20
 )
@@ -30,6 +32,8 @@ var macUpdateBundleFiles = map[string]fs.FileMode{
 	"Contents/Resources/LICENSE.txt":             0644,
 	"Contents/Resources/THIRD_PARTY_NOTICES.txt": 0644,
 	"Contents/Resources/LICENSE-Go.txt":          0644,
+	macUpdateResourceSeal:                        0644,
+	macUpdateNotaryTicket:                        0644,
 }
 
 func macUpdateBundleExecutable(bundle string) string {
@@ -168,7 +172,7 @@ func extractMacUpdateArchive(input io.ReaderAt, size int64, stage string) (strin
 	for _, entry := range archive.File {
 		path, ok := strings.CutPrefix(entry.Name, macUpdateAppName+"/")
 		mode, allowed := macUpdateBundleFiles[path]
-		if !ok || !allowed || seen[path] || !entry.Mode().IsRegular() ||
+		if !ok || !allowed || seen[path] || !entry.Mode().IsRegular() || entry.UncompressedSize64 == 0 ||
 			entry.UncompressedSize64 > maxMacExpandedBytes-total ||
 			(path == "Contents/Info.plist" && entry.UncompressedSize64 > maxMacUpdatePlistBytes) {
 			return "", errors.New("更新包内含有无效文件或解压大小超出限制。")
@@ -183,21 +187,68 @@ func extractMacUpdateArchive(input io.ReaderAt, size int64, stage string) (strin
 }
 
 func writeMacUpdateEntry(entry *zip.File, path string, mode fs.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return err
-	}
 	src, err := entry.Open()
 	if err != nil {
 		return err
 	}
 	defer src.Close()
+	return writeMacBundleFile(path, src, int64(entry.UncompressedSize64), mode)
+}
+
+func copyMacUpdateHelperBundle(source, destination string) error {
+	remaining := int64(maxMacExpandedBytes)
+	for name, mode := range macUpdateBundleFiles {
+		relative := filepath.FromSlash(name)
+		file := filepath.Join(source, relative)
+		actual, err := filepath.EvalSymlinks(file)
+		if err != nil {
+			return err
+		}
+		if actual != file {
+			return errors.New("接收端应用文件不能使用符号链接。")
+		}
+		size, err := copyMacUpdateBundleFile(file, filepath.Join(destination, relative), mode, remaining)
+		if err != nil {
+			return err
+		}
+		remaining -= size
+	}
+	return nil
+}
+
+func copyMacUpdateBundleFile(source, destination string, mode fs.FileMode, limit int64) (int64, error) {
+	info, err := os.Lstat(source)
+	if err != nil {
+		return 0, err
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > limit {
+		return 0, errors.New("接收端应用文件无效或大小超出限制。")
+	}
+	file, err := os.Open(source)
+	if err != nil {
+		return 0, err
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil {
+		return 0, err
+	}
+	if !os.SameFile(info, opened) {
+		return 0, errors.New("接收端应用文件在读取时发生变化。")
+	}
+	return info.Size(), writeMacBundleFile(destination, file, info.Size(), mode)
+}
+
+func writeMacBundleFile(path string, source io.Reader, size int64, mode fs.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
 	dst, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
 		return err
 	}
 	defer dst.Close()
-	size := int64(entry.UncompressedSize64)
-	written, err := io.Copy(dst, io.LimitReader(src, size+1))
+	written, err := io.Copy(dst, io.LimitReader(source, size+1))
 	if err != nil {
 		return err
 	}

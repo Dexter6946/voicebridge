@@ -19,7 +19,7 @@
 
 ## 连接电脑并开始听写
 
-1. 在 Windows 完整解压接收端 ZIP，将 `VoiceBridge.exe` 与 `VoiceBridgeAgent.exe` 保留在同一目录，再打开 `VoiceBridge.exe`。在 macOS 解压对应芯片的 ZIP，把 `VibeVoidge.app` 拖到当前用户可写的「应用程序」目录，再打开应用。Mac ZIP 为预览包。 在 Linux 解压对应架构的包后运行 `./VoiceBridge`。接收端会显示连接地址和配对码。
+1. 在 Windows 完整解压接收端 ZIP，将 `VoiceBridge.exe` 与 `VoiceBridgeAgent.exe` 保留在同一目录，再打开 `VoiceBridge.exe`。在 macOS 解压对应芯片的 ZIP，把 `VibeVoidge.app` 拖到当前用户可写的「应用程序」目录，再打开应用。macOS 0.2.12 ZIP 为未经 Apple 公证的预览包。在 Linux 解压对应架构的包后运行 `./VoiceBridge`。接收端会显示连接地址和配对码。
 2. 手机与电脑连接同一可互访的可信 Wi-Fi。在手机的电脑连接页填写接收端显示的完整地址（含端口）和六位配对码。如果接收端显示了新配对码，请更新手机保存的配对。
 3. 在手机上开始听写，结束后校对草稿。使用「电脑当前输入框」时，在电脑聚焦目标输入框，再从手机发送。macOS 需要在「系统设置 → 隐私与安全性 → 辅助功能」中为接收端授权，才能直接写入输入框。
 
@@ -27,7 +27,7 @@ Android 可使用系统语音识别和悬浮麦克风。鸿蒙支持点击听写
 
 ### macOS 更新
 
-从 0.2.11 或更早版本升级时，先在浏览器控制页退出旧接收端，解压 ZIP 并替换旧应用。首次打开新版时重新配对一次。0.2.12 起，接收端在后台下载并校验新版。控制页提示更新就绪后，点击「退出接收端」即可安装，后续更新沿用手机配对。
+从 0.2.12 或更早版本首次切换到 Developer ID 签名版时，先在控制页退出旧接收端，解压新版 ZIP 并替换旧应用。0.2.12 已保存的手机配对可以继续使用。签名版在后台下载并校验新版，控制页提示更新就绪后，点击「退出接收端」即可安装。
 
 ### Linux 草稿写入
 
@@ -47,11 +47,12 @@ Android 可使用系统语音识别和悬浮麦克风。鸿蒙支持点击听写
 
 ## 公开源码与构建
 
-本仓库包含 Android 0.2.14 和 macOS 0.2.12 的源码。GitHub 自动生成的 Source code 归档对应发布标签，发布说明中的源码链接指向对应版本的提交。
+本仓库包含 Android 0.2.14 和 macOS 0.2.13 的源码。GitHub 自动生成的 Source code 归档对应发布标签，发布说明中的源码链接指向对应版本的提交。
 
 - **Android**。安装 JDK 17 和 Android SDK API 36。在 `android` 下运行 `./gradlew :app:assembleDebug`，Windows 使用 `gradlew.bat :app:assembleDebug`。APK 输出到 `android/app/build/outputs/apk/debug/`。
-- **macOS**。安装 Go 1.25 或更新版本。在 `macos` 下运行 `go test ./...`，再运行 `go run ./cmd/package`。Apple 芯片和 Intel 的 ZIP 输出到 `dist/`。
-- **macOS 更新清单**。发布者可在 Windows 上使用项目的签名密钥运行 `windows/publish-update.ps1`，为两种架构生成签名清单。发布 ZIP 后，将清单放入 `macos-updates` 分支根目录。
+- **macOS**。安装 Go 1.25 或更新版本。在 `macos` 下运行 `go test ./...`，再运行 `go run ./cmd/package`。Apple 芯片和 Intel 的未签名开发 ZIP 输出到 `dist/`。
+- **macOS 签名发布**。在 GitHub Actions 手动启动「macOS release packages」，使用 Developer ID 签名和 App Store Connect 团队密钥提交公证。通过签名、公证票据、Gatekeeper 和启动检查后，从工作流下载两个发行 ZIP。
+- **macOS 更新清单**。发布并核对两个发行 ZIP 后，在 Windows 运行 `windows/publish-update.ps1` 生成各架构的签名清单，将 `macos-arm64-signed-update.json` 和 `macos-amd64-signed-update.json` 放到 `macos-updates` 分支根目录。
 
 Windows 和鸿蒙版本的构建方式见原版说明。 [原版构建与调试说明](https://github.com/Dexter6946/voicebridge/blob/512403159cbbdae0f3f6711aa9d3d659a0c73138/README.md#构建和安装)
 

@@ -1,13 +1,48 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
 	"golang.org/x/sys/unix"
 )
+
+func TestMacUpdateRejectsAdHocSigning(t *testing.T) {
+	archive := testMacUpdateZIP(t, nil)
+	bundle, err := extractMacUpdateArchive(bytes.NewReader(archive), int64(len(archive)), realMacUpdateTestDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{macUpdateResourceSeal, macUpdateNotaryTicket} {
+		if err := os.Remove(filepath.Join(bundle, filepath.FromSlash(path))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	program, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(macUpdateBundleExecutable(bundle), program, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command("/usr/bin/codesign", "--force", "--sign", "-", bundle).CombinedOutput(); err != nil {
+		t.Fatalf("sign test bundle ad hoc: %v %s", err, output)
+	}
+	if output, err := exec.Command("/usr/bin/codesign", "--verify", "--deep", "--strict", bundle).CombinedOutput(); err != nil {
+		t.Fatalf("test bundle does not have a valid ad hoc signature: %v %s", err, output)
+	}
+	if err := verifyMacDeveloperID(bundle); err == nil {
+		t.Fatal("accepted a valid ad hoc signature as Developer ID")
+	}
+}
 
 func TestMacUpdateBundleLock(t *testing.T) {
 	cache := filepath.Join(realMacUpdateTestDir(t), "cache")

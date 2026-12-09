@@ -1,0 +1,146 @@
+name: macOS release packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Build signed packages or verify public release downloads
+        type: choice
+        options: [build, verify-public]
+        default: build
+        required: true
+      version:
+        description: Three-part bundle version
+        type: string
+        default: '0.2.13'
+        required: true
+      release_tag:
+        description: GitHub Release tag used in verify-public mode
+        type: string
+      arm64_sha256:
+        description: Expected Apple silicon ZIP SHA-256 in verify-public mode
+        type: string
+      amd64_sha256:
+        description: Expected Intel ZIP SHA-256 in verify-public mode
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ inputs.mode }} macOS ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: amd64
+            runner: macos-15-intel
+    env:
+      MODE: ${{ inputs.mode }}
+      VERSION: ${{ inputs.version }}
+      ARCH: ${{ matrix.arch }}
+      ASSET_NAME: VoiceBridge-${{ inputs.version }}-macos-${{ matrix.arch }}.zip
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Check release mode and inputs
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          ARM64_SHA256: ${{ inputs.arm64_sha256 }}
+          AMD64_SHA256: ${{ inputs.amd64_sha256 }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo 'Expected a three-part version.' >&2
+            exit 1
+          fi
+          if [[ "$MODE" == build ]]; then
+            source_version=$(plutil -extract CFBundleShortVersionString raw -o - macos/Info.plist)
+            if [[ "$VERSION" != "$source_version" ]]; then
+              echo "Requested version $VERSION differs from Info.plist ($source_version)." >&2
+              exit 1
+            fi
+          elif [[ "$MODE" == verify-public ]]; then
+            if ! [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ &&
+                    "$ARM64_SHA256" =~ ^[A-Fa-f0-9]{64}$ && "$AMD64_SHA256" =~ ^[A-Fa-f0-9]{64}$ ]]; then
+              echo 'Public verification requires a release tag and both ZIP SHA-256 values.' >&2
+              exit 1
+            fi
+          else
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/vibe-release"
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: inputs.mode == 'build'
+        with:
+          go-version-file: macos/go.mod
+          cache-dependency-path: macos/go.sum
+
+      - name: Test and build receiver bundles
+        if: inputs.mode == 'build'
+        shell: bash
+        run: |
+          set -euo pipefail
+          go -C agents test ./...
+          go -C macos test ./...
+          go -C macos run ./cmd/package -out "$RUNNER_TEMP/vibe-unsigned"
+
+      - name: Sign, notarize, and staple
+        if: inputs.mode == 'build'
+        shell: bash
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_NOTARY_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: |
+          bash macos/scripts/sign-release.sh "$RUNNER_TEMP/vibe-unsigned/$ASSET_NAME" \
+            "$RUNNER_TEMP/vibe-release/$ASSET_NAME" "$VERSION" "$ARCH"
+
+      - name: Download the public ZIP without credentials
+        if: inputs.mode == 'verify-public'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          ARM64_SHA256: ${{ inputs.arm64_sha256 }}
+          AMD64_SHA256: ${{ inputs.amd64_sha256 }}
+        run: |
+          set -euo pipefail
+          if [[ "$ARCH" == arm64 ]]; then expected=$ARM64_SHA256; else expected=$AMD64_SHA256; fi
+          expected=$(printf '%s' "$expected" | tr 'A-F' 'a-f')
+          archive="$RUNNER_TEMP/vibe-release/$ASSET_NAME"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 90 --retry 3 --max-filesize 268435456 --output "$archive" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/$ASSET_NAME"
+          actual=$(shasum -a 256 "$archive" | awk '{print $1}')
+          if [[ "$actual" != "$expected" ]]; then
+            echo "Published ZIP SHA-256 mismatch for $ASSET_NAME." >&2
+            exit 1
+          fi
+
+      - name: Verify final ZIP and open the quarantined application
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/vibe-release/$ASSET_NAME"
+          bash macos/scripts/verify-release.sh "$archive" "$VERSION" "$ARCH"
+          digest=$(shasum -a 256 "$archive" | awk '{print $1}')
+          printf '%s SHA-256 `%s`\n' "$ASSET_NAME" "$digest" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: inputs.mode == 'build'
+        with:
+          name: VoiceBridge-${{ inputs.version }}-macos-${{ matrix.arch }}
+          path: ${{ runner.temp }}/vibe-release/${{ env.ASSET_NAME }}
+          compression-level: 0
+          if-no-files-found: error
