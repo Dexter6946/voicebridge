@@ -22,8 +22,12 @@ func runDesktopACPFixture() int {
 		return 1
 	}
 	{
-		wd, err := os.Getwd()
-		if err != nil || normalizedRoot(wd) != normalizedRoot(cwd) || os.Getenv("QWEN_CONVERSATIONS_DIR") != filepath.Join(root, "conversations") {
+		// On macOS the temporary workspace can be under /var while the
+		// child process sees /private/var. Check the actual directory.
+		wd, err := os.Stat(".")
+		expected, expectedErr := os.Stat(cwd)
+		if err != nil || expectedErr != nil || !os.SameFile(wd, expected) ||
+			os.Getenv("QWEN_CONVERSATIONS_DIR") != filepath.Join(root, "conversations") {
 			return 1
 		}
 	}
