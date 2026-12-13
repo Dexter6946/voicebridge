@@ -58,6 +58,7 @@ final class HarmonyPanels {
     private final Runnable render;
     private boolean showHue;
     private boolean showAgents;
+    private boolean showEffects;
     private int settingsScrollY;
     private String privacyError = "";
     private String editingId, expandedId, removingId;
@@ -77,7 +78,8 @@ final class HarmonyPanels {
     }
 
     static boolean isAgentEnabled(SharedPreferences prefs, TaskProvider provider) {
-        return provider == null || prefs.getBoolean("agentEnabled." + provider.key, true);
+        return provider == null || (ReleasedAgents.providers().contains(provider)
+                && prefs.getBoolean("agentEnabled." + provider.key, true));
     }
 
     static boolean accepted(SharedPreferences prefs) {
@@ -101,6 +103,7 @@ final class HarmonyPanels {
     void resetSettings() {
         showHue = false;
         showAgents = false;
+        showEffects = false;
         settingsScrollY = 0;
     }
 
@@ -110,12 +113,10 @@ final class HarmonyPanels {
         ui.glass(card);
         ui.add(paper, card, 14);
         boolean hold = prefs.getBoolean("holdToTalk", false);
-        boolean dots = prefs.getBoolean("dotWaveEffect", false);
         settingsChoices(card, "听写方式", "点击听写", R.id.dictationTapMode, "按住听写",
                 R.id.dictationHoldMode, "holdToTalk", hold);
         settingsDivider(card);
-        settingsChoices(card, "听写动效", "光浪", R.id.lightWaveEffect, "彩色点阵",
-                R.id.dotWaveEffect, "dotWaveEffect", dots);
+        listeningEffects(card, paper);
         settingsDivider(card);
 
         float hue = prefs.getFloat("themeHue", DEFAULT_HUE);
@@ -153,11 +154,8 @@ final class HarmonyPanels {
             TextView help = ui.label("关闭后会隐藏对应的聊天列表。仍可使用「电脑当前输入框」。", 13, ui.muted, false);
             help.setLineSpacing(ui.d(3), 1);
             ui.add(card, help, 0);
-            int[] ids = {R.id.agentToggleCodex, R.id.agentToggleWorkBuddy, R.id.agentToggleDeepSeek, R.id.agentToggleZCode};
-            TaskProvider[] providers = TaskProvider.values();
-            for (int index = 0; index < providers.length; index++) {
-                TaskProvider provider = providers[index];
-                ui.height(card, toggle(provider.title, ids[index], "agentEnabled." + provider.key, true), 50, 2);
+            for (TaskProvider provider : ReleasedAgents.providers()) {
+                ui.height(card, toggle(provider.title, provider.toggleId, "agentEnabled." + provider.key, true), 50, 2);
             }
         }
         settingsDivider(card);
@@ -168,6 +166,58 @@ final class HarmonyPanels {
             ScrollView scroll = (ScrollView) paper.getParent();
             scroll.post(() -> scroll.scrollTo(0, settingsScrollY));
         }
+    }
+
+    private void listeningEffects(LinearLayout card, LinearLayout paper) {
+        ListeningEffect current = ListeningEffect.load(prefs);
+        LinearLayout header = disclosure("听写动效", R.id.listeningEffectDisclosure, showEffects, () -> {
+            showEffects = !showEffects;
+            redrawSettings(paper);
+        });
+        TextView name = ui.label(current.label, 15, ui.muted, false);
+        name.setPadding(0, 0, ui.d(10), 0);
+        header.addView(name, 1);
+        header.setContentDescription((showEffects ? "收起" : "展开") + "听写动效，当前为" + current.label);
+        ui.height(card, header, 56, 0);
+        if (!showEffects) return;
+
+        float hue = prefs.getFloat("themeHue", DEFAULT_HUE);
+        boolean ice = prefs.getBoolean("themeIce", true);
+        ListeningVisual preview = new ListeningVisual(activity);
+        preview.setId(R.id.listeningEffectPreview);
+        preview.showPreview(current, hue, ice);
+        ui.height(card, preview, 80, 0);
+        LinearLayout choices = ui.column();
+        choices.setPadding(0, 0, 0, ui.d(14));
+        ui.add(card, choices, 0);
+        Consumer<ListeningEffect> choose = effect -> {
+            ListeningEffect previous = ListeningEffect.load(prefs);
+            if (previous == effect) return;
+            effect.save(prefs);
+            name.setText(effect.label);
+            header.setContentDescription("收起听写动效，当前为" + effect.label);
+            preview.showPreview(effect, hue, ice);
+            highlightChoice(choices.findViewById(previous.id), false);
+            highlightChoice(choices.findViewById(effect.id), true);
+        };
+        LinearLayout row = null;
+        for (ListeningEffect effect : ListeningEffect.values()) {
+            if (row == null) {
+                row = ui.row();
+                ui.add(choices, row, 8);
+            }
+            boolean selected = current == effect;
+            Button option = addWeightedAction(row, effect.label, effect.id, selected ? ui.primary : ui.secondary,
+                    selected ? ui.white : ui.ink, row.getChildCount() == 0 ? 0 : 8, () -> choose.accept(effect), selected);
+            option.setTextSize(15);
+            if (row.getChildCount() == 2) row = null;
+        }
+    }
+
+    private void highlightChoice(Button button, boolean selected) {
+        button.setSelected(selected);
+        button.setTextColor(selected ? ui.white : ui.ink);
+        button.setBackground(ui.press(ui.shape(selected ? ui.primary : ui.secondary, 20, 0), 20));
     }
 
     private void settingsChoices(LinearLayout card, String title, String left, int leftId,

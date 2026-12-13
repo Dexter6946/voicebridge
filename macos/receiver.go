@@ -112,13 +112,45 @@ func externalPhonePeer(remoteHost string, localAddress any) bool {
 func (s *receiver) runningAgents() []string {
 	running := []string{}
 	if presence, ok := s.target.(interface{ runningAgents() []string }); ok {
-		running = append(running, presence.runningAgents()...)
+		for _, name := range presence.runningAgents() {
+			if s.agents != nil && s.agents.Supports(name) {
+				running = append(running, name)
+			}
+		}
 	}
 	return running
 }
 
 func (s *receiver) agentIsRunning(provider string) bool {
 	return slices.Contains(s.runningAgents(), provider)
+}
+
+func (s *receiver) enableDesktopAgents() {
+	s.registerDesktopAdapters()
+	s.agents.RestrictDesktopRelease("darwin")
+}
+
+func (s *receiver) registerDesktopAdapters() {
+	s.agents = agents.NewWithDesktopPresence(s.agentIsRunning)
+	s.agents.EnableDesktopSessions(func(name string) string {
+		if target, ok := s.target.(interface{ desktopRoots() map[string]string }); ok {
+			return target.desktopRoots()[name]
+		}
+		return ""
+	})
+	s.agents.EnableDesktopComposers(func(ctx context.Context, id, provider, original string) (int, agents.Response) {
+		clean, answer := cleanText(original)
+		if answer.status == 0 {
+			answer = s.deliverTo(ctx, id, original, clean, true, provider)
+		}
+		if answer.status != 200 || !answer.body.Submitted {
+			if answer.status == 200 {
+				answer = reject(502, "请核对 Mac 聊天框的发送状态。")
+			}
+			return answer.status, agents.Response{Error: answer.body.Error}
+		}
+		return 200, agents.Response{OK: true, Accepted: true, TaskID: provider + ":foreground"}
+	})
 }
 
 var bearer = regexp.MustCompile("^Bearer [0-9]{6}$")
@@ -373,6 +405,10 @@ func cleanText(text string) (string, result) {
 	return b.String(), result{}
 }
 func (s *receiver) deliver(ctx context.Context, id, original, clean string, submit bool) result {
+	return s.deliverTo(ctx, id, original, clean, submit, "")
+}
+
+func (s *receiver) deliverTo(ctx context.Context, id, original, clean string, submit bool, provider string) result {
 	timer := time.NewTimer(300 * time.Millisecond)
 	defer timer.Stop()
 	select {
@@ -384,6 +420,9 @@ func (s *receiver) deliver(ctx context.Context, id, original, clean string, subm
 		return reject(503, "连接已中断。")
 	}
 	hash := sha256.Sum256([]byte(original))
+	if provider != "" {
+		hash = sha256.Sum256([]byte("desktop\x00" + provider + "\x00" + original))
+	}
 	if old, ok := s.receipts[id]; ok {
 		if old.hash == hash && old.submit == submit {
 			return old.answer
@@ -396,7 +435,16 @@ func (s *receiver) deliver(ctx context.Context, id, original, clean string, subm
 	if ctx.Err() != nil {
 		return reject(503, "连接已中断。")
 	}
-	answer := s.target.insert(ctx, clean, submit)
+	var answer result
+	if provider == "" {
+		answer = s.target.insert(ctx, clean, submit)
+	} else if target, ok := s.target.(interface {
+		insertAgent(context.Context, string, bool, string) result
+	}); ok && s.agentIsRunning(provider) {
+		answer = target.insertAgent(ctx, clean, true, provider)
+	} else {
+		return reject(409, "请先在 Mac 打开所选桌面应用并点击聊天框。")
+	}
 	if answer.status == 200 || answer.status >= 500 {
 		s.receipts[id] = receipt{hash, submit, answer}
 	}
@@ -413,7 +461,7 @@ func (s *receiver) deliver(ctx context.Context, id, original, clean string, subm
 		}
 	} else {
 		s.lastStatus = answer.body.Error
-		if answer.status == 409 {
+		if provider == "" && answer.status == 409 {
 			s.review = clean
 			s.reviewAt = time.Now()
 			if s.reviewTimer != nil {

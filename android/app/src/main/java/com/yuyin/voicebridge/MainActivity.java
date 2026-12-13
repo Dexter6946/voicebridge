@@ -13,6 +13,7 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Rect;
+import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -128,6 +129,7 @@ public final class MainActivity extends Activity {
     private LocalStore.Recipient busyNewTarget;
     private int busyOfferGeneration;
     private TaskProvider taskProvider = TaskProvider.CODEX;
+    private EnumSet<TaskProvider> visibleDesktopAgents = EnumSet.noneOf(TaskProvider.class);
     private boolean loadingTasks, taskProviderClosed, probingTaskPresence;
     private TaskScope taskScope = TaskScope.RECENT;
     private ReceiverClient.TaskProject taskProject;
@@ -764,7 +766,7 @@ public final class MainActivity extends Activity {
         recordHeight = 56;
         recordFrame.setVisibility(keyboardVisible ? View.GONE : View.VISIBLE);
         listeningVisual = new ListeningVisual(this);
-        listeningVisual.setStyle(prefs.getBoolean("dotWaveEffect", false), false, shortScreen(),
+        listeningVisual.setStyle(ListeningEffect.load(prefs), false, shortScreen(),
                 prefs.getFloat("themeHue", 210f), prefs.getBoolean("themeIce", true));
         recordFrame.addView(listeningVisual, new FrameLayout.LayoutParams(-1, -1));
         record = ui.button("开始听写", true, () -> {
@@ -772,7 +774,7 @@ public final class MainActivity extends Activity {
         });
         record.setId(R.id.recordButton);
         record.setTextSize(18);
-        record.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0));
+        record.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         record.setBackground(ui.press(null, 18));
         record.setOnTouchListener(this::onRecordTouch);
         FrameLayout.LayoutParams recordParams = new FrameLayout.LayoutParams(-1, ui.d(52), Gravity.BOTTOM);
@@ -830,8 +832,20 @@ public final class MainActivity extends Activity {
             TaskProvider enabled = enabledTaskProvider();
             if (enabled != null) taskProvider = enabled;
         }
+        visibleDesktopAgents.clear();
         go(Page.TASKS);
-        loadTasks("");
+        refreshDesktopAgents();
+    }
+
+    private void refreshDesktopAgents() {
+        if (receiver != null && !receiver.supportsTaskPresence()) {
+            taskError = "请更新电脑接收端后查看聊天目录。";
+            render();
+        } else if (visibleDesktopAgents.contains(taskProvider) && !taskProviderClosed) {
+            loadTasks("");
+        } else {
+            probeTaskPresence();
+        }
     }
 
     private void resetTaskPicker() {
@@ -1025,13 +1039,30 @@ public final class MainActivity extends Activity {
                 probingTaskPresence = false;
                 if (isDestroyed()) return;
                 if (canProbeTaskPresence() && receiver == target && taskProvider == provider
-                        && generation == taskGeneration && confirmed != null) {
-                    if (!confirmed.contains(provider) && !taskProviderClosed) {
-                        hideStoppedTaskDirectory();
-                        render();
-                    } else if (confirmed.contains(provider) && taskProviderClosed) {
-                        taskProviderClosed = false;
-                        loadTasks("");
+                        && generation == taskGeneration) {
+                    if (confirmed == null) {
+                        if (visibleDesktopAgents.isEmpty() && taskError.isEmpty()) {
+                            taskError = "暂时无法确认电脑上的应用是否已打开。";
+                            render();
+                        }
+                    } else {
+                        confirmed.removeIf(item -> !isAgentEnabled(item));
+                        boolean changed = !confirmed.equals(visibleDesktopAgents);
+                        visibleDesktopAgents = confirmed;
+                        if (confirmed.isEmpty()) {
+                            if (!taskProviderClosed || changed) {
+                                hideStoppedTaskDirectory();
+                                render();
+                            }
+                        } else if (!confirmed.contains(provider) || taskProviderClosed
+                                || (recentTasks == null && !loadingTasks && changed)) {
+                            // Browsing another app does not redirect an existing recipient.
+                            resetTaskPicker();
+                            if (!confirmed.contains(provider)) taskProvider = confirmed.iterator().next();
+                            loadTasks("");
+                        } else if (changed) {
+                            render();
+                        }
                     }
                 }
                 scheduleTaskPresence();
@@ -1071,6 +1102,12 @@ public final class MainActivity extends Activity {
         loadingTasks = true;
         taskError = "";
         taskCreateError = "";
+        // A companion may have restarted or lost session support since the
+        // last refresh. Do not keep its old Send/New controls actionable.
+        if (cursor.isEmpty() && provider.hasDesktopSessions()) {
+            if (inProject) projectTasks = null;
+            else recentTasks = null;
+        }
         if (cursor.isEmpty() && taskList != null) taskList.scrollTo(0, 0);
         render();
         taskNetwork.execute(() -> {
@@ -1113,7 +1150,7 @@ public final class MainActivity extends Activity {
                         projectTasks = nextPage;
                     } else {
                         recentTasks = nextPage;
-                        if (taskScope == TaskScope.PROJECTS && recentTasks.projects == null) taskScope = TaskScope.RECENT;
+                        if (taskScope == TaskScope.PROJECTS && (recentTasks.projects == null || windowOnly())) taskScope = TaskScope.RECENT;
                     }
                 }
                 taskError = display;
@@ -1160,7 +1197,7 @@ public final class MainActivity extends Activity {
         ui.weight(header, title, 10);
         boolean enabled = enabledTaskProvider() != null;
         if (enabled) {
-            Button refresh = panels().action("刷新", R.id.refreshTasks, ui.chrome, ui.onCanvas, 14, () -> loadTasks(""));
+            Button refresh = panels().action("刷新", R.id.refreshTasks, ui.chrome, ui.onCanvas, 14, this::refreshDesktopAgents);
             refresh.setPadding(ui.d(12), 0, ui.d(12), 0);
             refresh.setEnabled(!loadingTasks && receiver != null);
             LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-2, ui.d(40));
@@ -1194,13 +1231,15 @@ public final class MainActivity extends Activity {
 
         boolean directoryReady = enabled && !taskProviderClosed && (recentTasks != null || projectTasks != null);
         int gap = compact ? 8 : 12;
-        if (directoryReady) {
+        if (directoryReady && !windowOnly() && (canCreateFromPicker() || !taskCreateError.isEmpty())) {
             boolean canCreate = canCreateFromPicker();
             Button create = panels().action("新建聊天", R.id.newTaskChat, canCreate ? ui.primary : ui.secondary,
                     canCreate ? ui.white : ui.ink, 15, this::chooseNewChat);
             create.setEnabled(canCreate || !loadingTasks);
             create.setContentDescription(taskScope == TaskScope.PROJECT
-                    ? "新建聊天，在 " + taskProject.title + " 新建" : "新建聊天，新建独立聊天");
+                    ? "新建聊天，在 " + taskProject.title + " 新建"
+                    : taskProvider == TaskProvider.QWEN || taskProvider == TaskProvider.CLAUDE
+                            ? "新建聊天，在 " + taskProvider.title + " 当前工作区新建" : "新建聊天，新建独立聊天");
             ui.height(content, create, 44, compact ? gap : 0);
             if (!taskCreateError.isEmpty()) {
                 TextView problem = ui.label(taskCreateError, 13, ui.onCanvas, false);
@@ -1210,16 +1249,22 @@ public final class MainActivity extends Activity {
         }
 
         LinearLayout navigation = ui.column();
-        boolean showTabs = enabled && taskScope != TaskScope.PROJECT;
+        boolean showTabs = enabled && !visibleDesktopAgents.isEmpty() && taskScope != TaskScope.PROJECT;
         if (showTabs) {
             LinearLayout tabs = ui.column();
             tabs.setPadding(ui.d(4), ui.d(4), ui.d(4), ui.d(4));
             tabs.setBackground(ui.shape(ui.chrome, 17, 0));
-            providerTabs(tabs, TaskProvider.CODEX, R.id.tasksCodex, TaskProvider.WORKBUDDY, R.id.tasksWorkBuddy, 0);
-            providerTabs(tabs, TaskProvider.DEEPSEEK, R.id.tasksDeepSeek, TaskProvider.ZCODE, R.id.tasksZCode,
-                    tabs.getChildCount() > 0 ? 4 : 0);
+            LinearLayout row = null;
+            for (TaskProvider item : visibleDesktopAgents) {
+                if (row == null || row.getChildCount() == 2) {
+                    row = ui.row();
+                    ui.add(tabs, row, tabs.getChildCount() > 0 ? 4 : 0);
+                }
+                addTaskTab(row, item.title, taskProvider == item, item.tabId, true,
+                        row.getChildCount() > 0 ? 4 : 0, () -> changeProvider(item));
+            }
             ui.add(navigation, tabs, 0);
-            if (recentTasks != null && recentTasks.projects != null) {
+            if (!windowOnly() && recentTasks != null && !"desktopTasks".equals(recentTasks.source) && recentTasks.projects != null) {
                 LinearLayout scopes = ui.row();
                 scopes.setPadding(ui.d(4), ui.d(4), ui.d(4), ui.d(4));
                 scopes.setBackground(ui.shape(ui.chrome, 16, 0));
@@ -1230,13 +1275,17 @@ public final class MainActivity extends Activity {
                 ui.add(navigation, scopes, compact ? 6 : 9);
             }
         }
+        TaskProvider previous = selectedRecipient.taskProvider();
+        boolean unavailable = selectedRecipient.needsSelection || (previous != null && !visibleDesktopAgents.isEmpty()
+                && !visibleDesktopAgents.contains(previous));
         String targetSummary = recipientAgentDisabled() ? HarmonyPanels.DISABLED_AGENT_NOTICE
                 : selectedRecipient.needsSelection ? "原聊天已不可用，请选择发送对象。"
+                : unavailable ? "原应用暂不可用，请在电脑打开或重新选择。"
                 : selectedRecipient.isTask() ? "已选 " + taskRecipient() : "";
         if (!targetSummary.isEmpty()) {
             TextView summary = ui.label(targetSummary, 13, ui.onCanvas, false);
             summary.setId(recipientAgentDisabled() ? R.id.disabledAgentSummary
-                    : selectedRecipient.needsSelection ? R.id.unavailableTaskSummary : R.id.selectedTaskSummary);
+                    : unavailable ? R.id.unavailableTaskSummary : R.id.selectedTaskSummary);
             summary.setMaxLines(1);
             summary.setEllipsize(TextUtils.TruncateAt.END);
             ui.add(navigation, summary, showTabs ? compact ? 6 : 9 : 0);
@@ -1251,7 +1300,7 @@ public final class MainActivity extends Activity {
         } else if (directoryReady) {
             taskRows(content, gap);
         } else {
-            String message = taskProviderClosed ? "请先在电脑上打开 " + taskProvider.title + "。"
+            String message = taskProviderClosed ? "请在电脑上打开已启用的 Agent 桌面应用。"
                     : !taskError.isEmpty() ? taskError
                     : receiver == null || !receiver.supportsTasks() ? "请更新电脑接收端后查看聊天目录。"
                     : "正在检查电脑上的应用…";
@@ -1270,6 +1319,17 @@ public final class MainActivity extends Activity {
         card.setBackground(ui.shape(ui.card, 19, 0));
         ui.add(content, card, content.getChildCount() > 0 ? gap : 0);
         boolean listProjects = taskScope == TaskScope.PROJECTS;
+        if (recentTasks != null && (windowOnly() || "desktopTasks".equals(recentTasks.source)) && !recentTasks.windowNote.isEmpty()) {
+            TextView notice = ui.label(recentTasks.windowNote, 13, ui.muted, false);
+            notice.setPadding(ui.d(11), ui.d(6), ui.d(11), ui.d(6));
+            ui.add(card, notice, 0);
+        }
+        if (windowOnly()) {
+            TextView help = ui.label("在电脑上打开 " + taskProvider.title +
+                    "，选好聊天并点击空白输入框。发送时请保持该窗口在前台。", 13, ui.muted, false);
+            help.setPadding(ui.d(11), ui.d(6), ui.d(11), ui.d(6));
+            ui.add(card, help, 0);
+        }
         ReceiverClient.TaskPage pageData = taskScope == TaskScope.PROJECT ? projectTasks : recentTasks;
         List<ReceiverClient.Task> rows = pageData == null ? Collections.emptyList() : pageData.tasks;
         List<ReceiverClient.TaskProject> projects = listProjects && pageData != null && pageData.projects != null
@@ -1302,7 +1362,7 @@ public final class MainActivity extends Activity {
             label.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             ui.add(card, label, card.getChildCount() == 0 ? 0 : 3);
         }
-        if (taskScope != TaskScope.PROJECT && recentTasks != null && recentTasks.projects == null) {
+        if (!windowOnly() && taskScope != TaskScope.PROJECT && recentTasks != null && recentTasks.projects == null) {
             TextView unavailable = ui.label("更新电脑接收端后可按项目查看。", 12, ui.muted, false);
             unavailable.setId(R.id.taskProjectsUnavailable);
             unavailable.setPadding(ui.d(11), ui.d(6), ui.d(11), ui.d(7));
@@ -1314,6 +1374,10 @@ public final class MainActivity extends Activity {
                     ui.secondary, ui.ink, 14, () -> loadTasks(cursor));
             ui.height(card, next, 44, 3);
         }
+    }
+
+    private boolean windowOnly() {
+        return taskProvider.foregroundOnly || (recentTasks != null && "foreground".equals(recentTasks.source));
     }
 
     private boolean canCreateFromPicker() {
@@ -1331,6 +1395,14 @@ public final class MainActivity extends Activity {
             return;
         }
         ReceiverClient.TaskProject project = taskScope == TaskScope.PROJECT ? taskProject : null;
+        if ((taskProvider == TaskProvider.QWEN || taskProvider == TaskProvider.CLAUDE) && project == null) {
+            if (recentTasks == null || recentTasks.projects == null || recentTasks.projects.size() != 1) {
+                taskCreateError = "请先在 " + taskProvider.title + " 桌面版打开本地项目，再刷新列表。";
+                render();
+                return;
+            }
+            project = recentTasks.projects.get(0);
+        }
         announceNewChat(newChatRecipient(taskProvider, project == null ? "" : project.id,
                 project == null ? "" : project.title));
         go(Page.DRAFT);
@@ -1361,19 +1433,6 @@ public final class MainActivity extends Activity {
         sync();
     }
 
-    private void providerTabs(LinearLayout tabs, TaskProvider left, int leftId,
-            TaskProvider right, int rightId, int gap) {
-        LinearLayout row = ui.row();
-        if (isAgentEnabled(left)) {
-            addTaskTab(row, left.title, taskProvider == left, leftId, true, 0, () -> changeProvider(left));
-        }
-        if (isAgentEnabled(right)) {
-            addTaskTab(row, right.title, taskProvider == right, rightId, true,
-                    row.getChildCount() > 0 ? 4 : 0, () -> changeProvider(right));
-        }
-        if (row.getChildCount() > 0) ui.add(tabs, row, gap);
-    }
-
     private void addTaskTab(LinearLayout row, String title, boolean selected, int id,
             boolean provider, int gap, Runnable action) {
         Button tab = ui.button(title, false, action);
@@ -1381,7 +1440,7 @@ public final class MainActivity extends Activity {
         tab.setSelected(selected);
         tab.setTextColor(selected ? provider ? ui.white : ui.ink : ui.onCanvas);
         tab.setTextSize(provider ? shortScreen() ? 13 : 15 : 14);
-        tab.setTypeface(android.graphics.Typeface.create(selected ? "sans-serif-medium" : "sans-serif", 0));
+        tab.setTypeface(Typeface.create(selected ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL));
         tab.setMaxLines(2);
         tab.setPadding(ui.d(4), ui.d(4), ui.d(4), ui.d(4));
         tab.setMinimumHeight(0);
@@ -1438,6 +1497,13 @@ public final class MainActivity extends Activity {
         name.setEllipsize(TextUtils.TruncateAt.END);
         ui.add(title, name, 0);
         String metadata = taskScope == TaskScope.RECENT ? taskProjectName(task) : "";
+        if (task.id.equals("opencode:foreground")) metadata = "仅打开一个窗口，选中本机聊天";
+        if (task.id.equals("claude:foreground")) metadata = "本地 Code 聊天，保持窗口和侧栏展开";
+        if (task.id.equals("kimi:foreground")) metadata = "在桌面选中已保存的本机聊天";
+        if (task.id.equals("trae:foreground") || task.id.equals("doubaowork:foreground")) {
+            metadata = task.canSend ? "发送到电脑当前选中的任务" : "当前任务运行中，请稍后刷新";
+        }
+        if (task.id.equals("qwen:foreground")) metadata = "保持前台，点击空白聊天框";
         if (task.updatedAt > 0) {
             String time = new java.text.SimpleDateFormat("M/d HH:mm", java.util.Locale.ROOT).format(new Date(task.updatedAt));
             metadata = metadata.isEmpty() ? time : metadata + " · " + time;
@@ -1515,17 +1581,23 @@ public final class MainActivity extends Activity {
     }
 
     private TaskProvider enabledTaskProvider() {
-        for (TaskProvider provider : TaskProvider.values()) {
+        for (TaskProvider provider : ReleasedAgents.providers()) {
             if (isAgentEnabled(provider)) return provider;
         }
         return null;
     }
 
     private static String taskStatus(String status) {
+        if ("foreground".equals(status)) return "当前窗口";
+        if ("unknown".equals(status)) return "状态未知";
+        if ("waiting".equals(status)) return "待处理";
+        if ("savedRunning".equals(status)) return "上次运行中";
         return "running".equals(status) ? "运行中" : "空闲";
     }
 
     private static int taskStatusColor(String status) {
+        if ("foreground".equals(status) || "unknown".equals(status) || "waiting".equals(status)
+                || "savedRunning".equals(status)) return 0xFF536780;
         return "running".equals(status) ? 0xFFB42333 : 0xFF17654C;
     }
 
@@ -1780,7 +1852,7 @@ public final class MainActivity extends Activity {
 
     private void syncRecord() {
         boolean open = capture != null && !finishing;
-        boolean dots = prefs.getBoolean("dotWaveEffect", false);
+        boolean dots = listeningVisual.usesDots();
         boolean hold = prefs.getBoolean("holdToTalk", false);
         String label = sending ? "正在发送…" : finishing ? "正在整理…"
                 : open ? listeningAt == 0 ? "正在准备…" : hold ? "松手结束" : "结束听写"
@@ -1793,7 +1865,8 @@ public final class MainActivity extends Activity {
             int iconSize = ui.d(22);
             icon.setBounds(0, 0, iconSize, iconSize);
             SpannableString title = new SpannableString("  \u2002" + label);
-            title.setSpan(new ImageSpan(icon, ImageSpan.ALIGN_CENTER), 0, 1, 0);
+            int alignment = Build.VERSION.SDK_INT >= 29 ? ImageSpan.ALIGN_CENTER : ImageSpan.ALIGN_BOTTOM;
+            title.setSpan(new ImageSpan(icon, alignment), 0, 1, 0);
             record.setText(title);
             record.setContentDescription(label);
         }
@@ -1803,10 +1876,7 @@ public final class MainActivity extends Activity {
         listeningVisual.setListening(foreground && open ? voiceAnimationAt : 0);
         int height = 56 + (open ? dots ? (shortScreen() ? 40 : 64) : (shortScreen() ? 48 : 86) : 0);
         if (height == recordHeight) return;
-        recordFrame.setBackground(open
-                ? listeningVisual.frameSurface(dots, prefs.getFloat("themeHue", 210f),
-                        prefs.getBoolean("themeIce", true))
-                : ui.microphoneSurface());
+        recordFrame.setBackground(open ? listeningVisual.frameSurface() : ui.microphoneSurface());
         boolean animated = recordFrame.isLaidOut() && !keyboardVisible;
         recordHeight = height;
         if (recordExpansion != null) recordExpansion.cancel();
@@ -1888,7 +1958,7 @@ public final class MainActivity extends Activity {
                                         true));
         connect.setId(R.id.connectButton);
         connect.setTextSize(16);
-        connect.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0));
+        connect.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         ui.height(c, connect, 50, 16);
         codeBox.setOnEditorActionListener(
                 (v, action, event) -> {
@@ -2179,6 +2249,7 @@ public final class MainActivity extends Activity {
                         } else if (destination.taskId != null) {
                             boolean queued = target.sendTask(attempt.id, attempt.text, destination.taskId);
                             result = queued ? "已交给 " + destination.taskProvider().title + "，等待处理"
+                                    : destination.taskId.endsWith(":foreground") ? "已发给 " + destination.taskProvider().title + " 的当前聊天"
                                     : "已发给 " + taskTitle(destination);
                         } else {
                             target.send(attempt.id, attempt.text, attempt.submit);
@@ -2373,16 +2444,22 @@ public final class MainActivity extends Activity {
             return;
         }
         if (pending != null || sending || checking || !foreground) return;
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, 7);
-            return;
-        }
         boolean hasPhone = VoiceCapture.available(this);
         boolean pc = prefs.getBoolean("pcRecognition", false) || !hasPhone;
         if (pc && (receiver == null || !receiver.supportsTranscription())) {
-            status = receiver == null ? "请先连接支持离线识别的电脑，或在草稿中输入文字。" : "这台电脑不提供离线识别，可用手机语音服务或键盘输入。";
+            if (receiver == null) {
+                status = hasPhone ? "请先连接支持离线识别的电脑，或在草稿中输入文字。"
+                        : "手机没有可用的语音识别服务。请点「连接电脑」，使用电脑离线听写。";
+            } else {
+                status = hasPhone ? "这台电脑不提供离线识别，可用手机语音服务或键盘输入。"
+                        : "这台电脑不支持离线听写。请连接支持识别的电脑，或用键盘输入。";
+            }
             sync();
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, 7);
             return;
         }
         preview = "";
@@ -2558,7 +2635,9 @@ public final class MainActivity extends Activity {
     }
 
     private boolean recipientAgentDisabled() {
-        return !isAgentEnabled(recipient().taskProvider());
+        LocalStore.Recipient target = recipient();
+        TaskProvider provider = target.taskProvider();
+        return target.isTask() && (provider == null || !isAgentEnabled(provider));
     }
 
     private void enableBubble() {

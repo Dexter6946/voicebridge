@@ -12,9 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -31,14 +29,7 @@ type dshDesktopEndpoint struct {
 	Token   string `json:"token"`
 }
 
-type dshDesktopSession struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	Cwd       string `json:"cwd"`
-	UpdatedAt int64  `json:"updatedAt"`
-	Status    string `json:"status"`
-	CanSend   bool   `json:"canSend"`
-}
+type dshDesktopSession = desktopSession
 
 type dshDesktopResult struct {
 	Sessions []dshDesktopSession `json:"sessions"`
@@ -135,19 +126,9 @@ func (d *dshDesktop) sessions(ctx context.Context, ep dshDesktopEndpoint, select
 }
 
 func (d *dshDesktop) list(ctx context.Context, project, cursor, selected string) (int, Response) {
-	current, err := decodeScope(cursor, project)
-	if err != nil {
+	page, valid := parseDesktopCursor(project, cursor)
+	if !valid {
 		return reject(400, "聊天分页参数无效。")
-	}
-	var anchor int64
-	var anchorID string
-	if current.Page != "" {
-		stamp, id, found := strings.Cut(current.Page, "|")
-		anchor, err = strconv.ParseInt(stamp, 10, 64)
-		if !found || err != nil || anchor < 0 || !safeTaskID.MatchString(id) {
-			return reject(400, "聊天分页参数无效。")
-		}
-		anchorID = id
 	}
 	endpoint, err := d.endpoint()
 	if err != nil {
@@ -157,58 +138,7 @@ func (d *dshDesktop) list(ctx context.Context, project, cursor, selected string)
 	if !ok {
 		return reject(503, "暂时无法读取 DeepSeek Harness 桌面聊天，请刷新后重试。")
 	}
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].UpdatedAt != rows[j].UpdatedAt {
-			return rows[i].UpdatedAt > rows[j].UpdatedAt
-		}
-		return rows[i].ID < rows[j].ID
-	})
-	response := Response{OK: true, Source: "desktop", CanCreateChat: project == ""}
-	known := make(map[string]bool)
-	seen := make(map[string]bool)
-	var last dshDesktopSession
-	for _, row := range rows {
-		if !safeTaskID.MatchString(row.ID) || seen[row.ID] {
-			continue
-		}
-		seen[row.ID] = true
-		state := row.Status
-		switch state {
-		case "running", "waiting", "idle", "completed", "failed", "interrupted":
-		default:
-			state = "unknown"
-		}
-		if row.ID == selected {
-			response.SelectedTaskStatus = &TaskStatus{ID: dshDesktopProviderID + ":" + row.ID, Status: state}
-		}
-		root := cwdProject(row.Cwd)
-		if root.ID != "" && !known[root.ID] {
-			known[root.ID] = true
-			response.Projects = append(response.Projects, Project{ID: root.ID, Title: root.Title})
-		}
-		if project != "" && root.ID != project {
-			continue
-		}
-		if !response.CanCreateChat && availableDirectory([]string{row.Cwd}) != "" {
-			response.CanCreateChat = true
-		}
-		if anchorID != "" && (row.UpdatedAt > anchor || (row.UpdatedAt == anchor && row.ID <= anchorID)) {
-			continue
-		}
-		if len(response.Tasks) == pageSize {
-			if response.NextCursor == "" {
-				response.NextCursor = scopedCursor{Scope: project, Page: strconv.FormatInt(last.UpdatedAt, 10) + "|" + last.ID}.encode()
-			}
-			continue
-		}
-		response.Tasks = append(response.Tasks, Task{ID: dshDesktopProviderID + ":" + row.ID, Title: title(row.Title, root.Title),
-			UpdatedAt: row.UpdatedAt, Status: state, CanSend: row.CanSend, ProjectID: root.ID, ProjectTitle: root.Title})
-		last = row
-	}
-	if selected != "" && !seen[selected] {
-		response.UnavailableTaskID = dshDesktopProviderID + ":" + selected
-	}
-	return 200, response
+	return desktopSessionPage(dshDesktopProviderID, rows, project, selected, page)
 }
 
 func (d *dshDesktop) send(ctx context.Context, request, id, text string) (int, Response) {

@@ -124,7 +124,6 @@ namespace VoiceBridge
     internal sealed class IceButton : Button
     {
         internal bool Primary;
-        internal bool? Expanded;
         bool hover, pressed;
         internal IceButton()
         {
@@ -168,14 +167,6 @@ namespace VoiceBridge
             }
             var textArea = Rectangle.Round(r);
             Color ink = !Enabled ? Color.FromArgb(97, 118, 135) : Primary ? Ice.Snow : Ice.Ink;
-            if (Expanded.HasValue)
-            {
-                float scale = g.DpiX / 96f;
-                textArea.Width -= (int)(12 * scale);
-                float x = r.Right - 17 * scale, y = r.Top + r.Height / 2, step = Expanded.Value ? -2 : 2;
-                using (var line = new Pen(ink, 1.3f * scale) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-                    g.DrawLines(line, new[] { new PointF(x - 3 * scale, y - step / 2), new PointF(x, y + step / 2), new PointF(x + 3 * scale, y - step / 2) });
-            }
             TextRenderer.DrawText(g, Text, Font, textArea, ink,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
         }
@@ -185,8 +176,6 @@ namespace VoiceBridge
     // provider. Only the closed face and individual list items are painted.
     internal sealed class IceSelector : ComboBox
     {
-        internal string EmptyLabel;
-
         internal IceSelector()
         {
             DropDownStyle = ComboBoxStyle.DropDownList;
@@ -240,7 +229,7 @@ namespace VoiceBridge
                 g.FillPath(surface, outline);
                 g.DrawPath(rim, outline);
             }
-            string text = SelectedIndex >= 0 ? GetItemText(SelectedItem) : EmptyLabel;
+            string text = SelectedIndex >= 0 ? GetItemText(SelectedItem) : "";
             var textArea = new Rectangle((int)(10 * scale), 0, Width - (int)(35 * scale), Height);
             TextRenderer.DrawText(g, text ?? "", Font, textArea, Enabled ? Ice.Ink : Ice.Muted,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
@@ -250,7 +239,7 @@ namespace VoiceBridge
         }
     }
 
-    internal enum LinkGlyph { Sound, Wifi, Bluetooth, NearLink }
+    internal enum LinkGlyph { Sound, Wifi }
 
     internal sealed class TransportIcon : Control
     {
@@ -283,10 +272,6 @@ namespace VoiceBridge
                     case LinkGlyph.Wifi:
                         g.DrawArc(p, 4, 12, 32, 31, 225, 90); g.DrawArc(p, 9, 18, 22, 20, 225, 90);
                         g.DrawArc(p, 14, 23, 12, 11, 225, 90); g.DrawLine(p, 20, 28, 20, 28.4f); break;
-                    case LinkGlyph.Bluetooth:
-                        g.DrawLines(p, new[] {new Point(13, 14),new Point(26, 25),new Point(19, 31),new Point(19, 9),new Point(26, 15),new Point(13, 26)}); break;
-                    case LinkGlyph.NearLink:
-                        g.DrawLines(p, new[] {new Point(22, 9),new Point(12, 22),new Point(19, 22),new Point(17, 31),new Point(28, 17),new Point(21, 17),new Point(22, 9)}); break;
                 }
             }
         }

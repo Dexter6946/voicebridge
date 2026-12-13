@@ -33,7 +33,7 @@ public final class ReceiverClient {
     private static final Pattern ADDRESS = Pattern.compile("(\\d{1,3}(?:\\.\\d{1,3}){3})(?::(\\d{1,5}))?");
     private static final Pattern PAIRING_CODE = Pattern.compile("(?:[0-9]{6}|[0-9A-F]{12})");
     private static final Pattern REQUEST_ID = Pattern.compile("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
-    private static final Pattern TASK_ID = Pattern.compile("(codex|workbuddy|deepseek|zcode):[A-Za-z0-9][A-Za-z0-9:_-]{0,159}");
+    private static final Pattern TASK_ID = Pattern.compile("([a-z]+):([A-Za-z0-9][A-Za-z0-9:_-]{0,159})");
     private static final int MAX_RESPONSE_BYTES = 128 * 1024;
 
     public static final class Failure extends IOException {
@@ -64,29 +64,55 @@ public final class ReceiverClient {
     private volatile boolean taskPresenceAvailable;
 
     enum TaskProvider {
-        CODEX("codex", "Codex"),
-        WORKBUDDY("workbuddy", "WorkBuddy"),
-        DEEPSEEK("deepseek", "DeepSeek Harness"),
-        ZCODE("zcode", "ZCode");
+        CODEX("codex", "Codex", R.id.tasksCodex, R.id.agentToggleCodex, false),
+        WORKBUDDY("workbuddy", "WorkBuddy", R.id.tasksWorkBuddy, R.id.agentToggleWorkBuddy, false),
+        DEEPSEEK("deepseek", "DeepSeek Harness", R.id.tasksDeepSeek, R.id.agentToggleDeepSeek, false),
+        ZCODE("zcode", "ZCode", R.id.tasksZCode, R.id.agentToggleZCode, false),
+        CLAUDE("claude", "Claude Code", R.id.tasksClaude, R.id.agentToggleClaude, false),
+        CURSOR("cursor", "Cursor", R.id.tasksCursor, R.id.agentToggleCursor, true),
+        OPENCODE("opencode", "OpenCode", R.id.tasksOpenCode, R.id.agentToggleOpenCode, false),
+        TRAE("trae", "TRAE", R.id.tasksTrae, R.id.agentToggleTrae, false),
+        ANTIGRAVITY("antigravity", "Antigravity", R.id.tasksAntigravity, R.id.agentToggleAntigravity, true),
+        KIMI("kimi", "Kimi Code", R.id.tasksKimi, R.id.agentToggleKimi, false),
+        QWEN("qwen", "Qwen Code", R.id.tasksQwen, R.id.agentToggleQwen, false),
+        DOUBAOWORK("doubaowork", "豆包工作", R.id.tasksDoubaoWork, R.id.agentToggleDoubaoWork, false);
 
         final String key, title;
+        final int tabId, toggleId;
+        final boolean foregroundOnly;
 
-        TaskProvider(String key, String title) {
+        TaskProvider(String key, String title, int tabId, int toggleId, boolean foregroundOnly) {
             this.key = key;
             this.title = title;
+            this.tabId = tabId;
+            this.toggleId = toggleId;
+            this.foregroundOnly = foregroundOnly;
         }
 
         static TaskProvider fromKey(String key) {
-            for (TaskProvider provider : values()) {
+            for (TaskProvider provider : ReleasedAgents.providers()) {
                 if (provider.key.equals(key)) return provider;
             }
             return null;
         }
 
+        boolean hasDesktopSessions() {
+            return this == CLAUDE || this == OPENCODE || this == QWEN || this == KIMI
+                    || this == TRAE || this == DOUBAOWORK;
+        }
+
         static TaskProvider forTaskId(String taskId) {
             if (taskId == null) return null;
             Matcher match = TASK_ID.matcher(taskId);
-            return match.matches() ? fromKey(match.group(1)) : null;
+            if (!match.matches()) return null;
+            TaskProvider provider = fromKey(match.group(1));
+            if (provider == null || provider.foregroundOnly && !"foreground".equals(match.group(2))) return null;
+            if ((provider == TRAE || provider == DOUBAOWORK) && !"foreground".equals(match.group(2))
+                    && !match.group(2).matches("dt_[0-9a-f]{32}")) return null;
+            if (provider == CLAUDE && !"foreground".equals(match.group(2)) &&
+                    (!match.group(2).matches("local_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}") ||
+                            "local_00000000-0000-0000-0000-000000000000".equals(match.group(2)))) return null;
+            return provider;
         }
     }
 
@@ -118,16 +144,16 @@ public final class ReceiverClient {
     static final class TaskPage {
         final List<Task> tasks;
         final List<TaskProject> projects;
-        final String nextCursor, source, unavailableTaskId, selectedStatus;
+        final String nextCursor, source, unavailableTaskId, selectedStatus, windowNote;
         final boolean canCreateChat, agentRunning;
 
         TaskPage(List<Task> tasks, List<TaskProject> projects, String nextCursor, String source, boolean canCreateChat,
                 String unavailableTaskId, boolean agentRunning) {
-            this(tasks, projects, nextCursor, source, canCreateChat, unavailableTaskId, agentRunning, "");
+            this(tasks, projects, nextCursor, source, canCreateChat, unavailableTaskId, agentRunning, "", "");
         }
 
         TaskPage(List<Task> tasks, List<TaskProject> projects, String nextCursor, String source, boolean canCreateChat,
-                String unavailableTaskId, boolean agentRunning, String selectedStatus) {
+                String unavailableTaskId, boolean agentRunning, String selectedStatus, String windowNote) {
             this.tasks = tasks;
             this.projects = projects;
             this.nextCursor = nextCursor;
@@ -136,6 +162,7 @@ public final class ReceiverClient {
             this.unavailableTaskId = unavailableTaskId;
             this.agentRunning = agentRunning;
             this.selectedStatus = selectedStatus;
+            this.windowNote = windowNote.length() > 240 ? windowNote.substring(0, 240) : windowNote;
         }
     }
 
@@ -195,14 +222,28 @@ public final class ReceiverClient {
         return taskPresenceAvailable;
     }
 
+    private static boolean supportsDesktopAgent(JSONObject status, TaskProvider provider) {
+        if (!provider.hasDesktopSessions()) return true;
+        if (!Boolean.TRUE.equals(status.opt("supportsDesktopSessionTargets"))) return false;
+        // Windows 0.2.33 advertised one flag for just these two applications.
+        if (!status.has("desktopSessionAgents")) return provider == TaskProvider.OPENCODE || provider == TaskProvider.QWEN;
+        JSONArray enabled = status.optJSONArray("desktopSessionAgents");
+        if (enabled == null) return false;
+        for (int i = 0; i < enabled.length(); i++) {
+            if (provider.key.equals(enabled.opt(i))) return true;
+        }
+        return false;
+    }
+
     EnumSet<TaskProvider> runningAgents() throws IOException {
-        JSONArray running = request("/v1/status", null, null).optJSONArray("runningAgents");
+        JSONObject status = request("/v1/status", null, null);
+        JSONArray running = status.optJSONArray("runningAgents");
         if (running == null) return null;
         EnumSet<TaskProvider> result = EnumSet.noneOf(TaskProvider.class);
         for (int i = 0; i < running.length(); i++) {
             Object key = running.opt(i);
             TaskProvider provider = key instanceof String ? TaskProvider.fromKey((String) key) : null;
-            if (provider != null) result.add(provider);
+            if (provider != null && supportsDesktopAgent(status, provider)) result.add(provider);
         }
         return result;
     }
@@ -212,6 +253,9 @@ public final class ReceiverClient {
     }
 
     TaskPage listTasks(TaskProvider provider, String projectId, String cursor, String selected) throws IOException {
+        if (provider == null || !ReleasedAgents.providers().contains(provider)) {
+            throw new Failure("此版本未开放该应用。", 400);
+        }
         String path = "/v1/tasks?provider=" + provider.key;
         if (!projectId.isEmpty()) {
             path += "&project=" + URLEncoder.encode(projectId, StandardCharsets.UTF_8.name());
@@ -237,6 +281,12 @@ public final class ReceiverClient {
                         && !task.title.isEmpty() && task.title.length() <= 241) tasks.add(task);
             }
         }
+        if (provider.hasDesktopSessions() && !validDesktopPage(provider, optionalText(reply, "source"),
+                Boolean.TRUE.equals(reply.opt("canCreateChat")),
+                !tasks.isEmpty() && tasks.get(0).id.equals(provider.key + ":foreground") && tasks.get(0).canSend,
+                projectId.isEmpty() && cursor.isEmpty())) {
+            throw new Failure("请更新电脑接收端和桌面应用后刷新聊天列表。", 409);
+        }
         JSONArray groups = reply.optJSONArray("projects");
         List<TaskProject> projects = null;
         if (groups != null) {
@@ -261,7 +311,7 @@ public final class ReceiverClient {
             }
         }
         return new TaskPage(tasks, projects, optionalText(reply, "nextCursor"), optionalText(reply, "source"),
-                Boolean.TRUE.equals(reply.opt("canCreateChat")), unavailable, true, selectedStatus);
+                Boolean.TRUE.equals(reply.opt("canCreateChat")), unavailable, true, selectedStatus, optionalText(reply, "windowNote"));
     }
 
     Set<String> readDeletedCodexTasks(List<String> taskIds) throws IOException {
@@ -317,10 +367,29 @@ public final class ReceiverClient {
     }
 
     boolean sendTask(String id, String text, String taskId) throws IOException {
-        if (TaskProvider.forTaskId(taskId) == null) {
+        TaskProvider provider = TaskProvider.forTaskId(taskId);
+        if (provider == null) {
             throw new Failure("任务编号无效，请重新选择任务。", 400);
         }
+        requireDesktopSessionSupport(provider);
         return deliver(id, text, true, taskId);
+    }
+
+    private void requireDesktopSessionSupport(TaskProvider provider) throws IOException {
+        // A saved selection can outlive both the app process and the paired receiver version.
+        if (!provider.hasDesktopSessions()) return;
+        String reason = "请更新电脑接收端后再发送到该应用。";
+        try {
+            JSONObject status = request("/v1/status", null, null);
+            if (supportsDesktopAgent(status, provider)) return;
+            if (status.has("desktopSessionAgents")) reason = "请在电脑打开 " + provider.title + " 桌面版，加载完成后刷新。";
+        } catch (IOException error) {
+            if (error instanceof Failure && (((Failure) error).status == 401 || ((Failure) error).status == 429)) throw error;
+            reason = "未能确认电脑接收端的聊天功能，请检查连接。";
+        }
+        // The only request made so far was a GET. Do not lock an editable draft
+        // as an ambiguous creation. An unconfirmed earlier POST stays locked.
+        throw new Failure(reason, 409, new JSONObject(Collections.singletonMap("errorCode", "new_chat_not_started")));
     }
 
     CreatedChat createChat(String id, String text, String provider, String projectId) throws IOException {
@@ -328,6 +397,7 @@ public final class ReceiverClient {
         if (requested == null) {
             throw new Failure("Agent 无效，请重新选择。", 400);
         }
+        requireDesktopSessionSupport(requested);
         JSONObject reply;
         try {
             JSONObject body = messageBody(id, text).put("provider", provider);
@@ -338,7 +408,7 @@ public final class ReceiverClient {
         }
         String taskId = optionalText(reply, "taskId");
         String title = optionalText(reply, "title");
-        if (!Boolean.TRUE.equals(reply.opt("accepted")) || TaskProvider.forTaskId(taskId) != requested
+        if (!Boolean.TRUE.equals(reply.opt("accepted")) || TaskProvider.forTaskId(taskId) != requested || taskId.endsWith(":foreground")
                 || title.trim().isEmpty() || title.length() > 241) {
             throw new Failure("未收到新聊天回执，请先在电脑核对。", 0);
         }
@@ -355,6 +425,27 @@ public final class ReceiverClient {
         return new JSONObject().put("id", id).put("text", text);
     }
 
+    static boolean validDesktopPage(TaskProvider provider, String source, boolean canCreate, boolean currentEnabled, boolean firstPage) {
+        if (provider == TaskProvider.TRAE || provider == TaskProvider.DOUBAOWORK) {
+            return "desktopTasks".equals(source) && canCreate;
+        }
+        return !"desktopTasks".equals(source) && !"foreground".equals(source) && (!firstPage || (canCreate && currentEnabled));
+    }
+
+    static boolean validTaskReceipt(String requested, String confirmed) {
+        TaskProvider provider = TaskProvider.forTaskId(requested);
+        if (provider == null) return false;
+        if (!provider.hasDesktopSessions()) return true;
+        if (TaskProvider.forTaskId(confirmed) != provider) return false;
+        if (!requested.endsWith(":foreground")) return requested.equals(confirmed);
+        if (provider == TaskProvider.TRAE || provider == TaskProvider.DOUBAOWORK || provider == TaskProvider.CLAUDE) {
+            return !requested.equals(confirmed);
+        }
+        if (provider == TaskProvider.KIMI) return confirmed.matches("kimi:session_[A-Za-z0-9_-]{1,120}");
+        return requested.equals(confirmed) ||
+                (provider == TaskProvider.OPENCODE && confirmed.startsWith("opencode:ses_"));
+    }
+
     private boolean deliver(String id, String text, boolean submit, String taskId) throws IOException {
         byte[] payload;
         try {
@@ -367,7 +458,8 @@ public final class ReceiverClient {
         String path = taskId != null ? "/v1/tasks/message" : submit ? "/v1/dictation/submit" : "/v1/dictation";
         JSONObject reply = request(path, payload, "application/json");
         if (taskId != null) {
-            if (!reply.optBoolean("accepted")) {
+            if (!Boolean.TRUE.equals(reply.opt("accepted")) ||
+                    !validTaskReceipt(taskId, optionalText(reply, "taskId"))) {
                 throw new Failure("未收到任务回执，请先在电脑核对该任务。", 0);
             }
             return reply.optBoolean("queued");

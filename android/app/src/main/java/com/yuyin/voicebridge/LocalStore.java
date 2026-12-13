@@ -151,7 +151,8 @@ final class LocalStore extends SQLiteOpenHelper {
                 "SELECT task_id,task_title,create_provider,project_id,needs_selection FROM recipient WHERE n=1", null)) {
             if (!c.moveToFirst()) throw new IllegalStateException("无法读取发送对象");
             if (c.getInt(4) != 0) return Recipient.NEEDS_SELECTION;
-            return new Recipient(c.getString(0), c.getString(1), c.getString(2), c.getString(3));
+            Recipient saved = new Recipient(c.getString(0), c.getString(1), c.getString(2), c.getString(3));
+            return saved.isTask() && saved.taskProvider() == null ? Recipient.NEEDS_SELECTION : saved;
         }
     }
 

@@ -50,6 +50,14 @@ var desktopAgentBundles = [...]struct{ provider, name string }{
 	{"workbuddy", "WorkBuddy.app"},
 	{"deepseek", "DeepSeek Harness.app"},
 	{"zcode", "ZCode.app"},
+	{"claude", "Claude.app"},
+	{"cursor", "Cursor.app"}, {"cursor", "Grok Build.app"},
+	{"opencode", "OpenCode.app"}, {"opencode", "OpenCode Desktop.app"},
+	{"trae", "Trae.app"}, {"trae", "Trae CN.app"},
+	{"antigravity", "Antigravity.app"}, {"antigravity", "Antigravity IDE.app"}, {"antigravity", "Google Antigravity.app"},
+	{"kimi", "Kimi Code.app"}, {"kimi", "KimiCode.app"}, {"kimi", "Kimi Code Desktop.app"},
+	{"qwen", "Qwen Code Desktop.app"}, {"qwen", "Qwen Code.app"},
+	{"doubaowork", "DoubaoWork.app"}, {"doubaowork", "Doubao Work.app"}, {"doubaowork", "豆包工作.app"},
 }
 
 func desktopAgentBundle(executable string) (provider, bundle string) {
@@ -78,6 +86,8 @@ type axSession struct {
 	keys                          map[string]uintptr
 	systemElement, editor, window uintptr
 	pidNumber                     int32
+	provider                      string
+	codeMode                      uintptr
 	ctx                           context.Context
 }
 
@@ -169,6 +179,13 @@ func (s *axSession) appID() string {
 	}
 	exePath := strings.TrimRight(string(buf[:n]), "\x00")
 	dir := path.Dir(path.Dir(path.Dir(exePath)))
+	if s.provider != "" {
+		name, root := desktopAgentBundle(exePath)
+		owner, ok := any(s.nativeAX).(interface{ isMainBundleExecutable(string, string) bool })
+		if !ok || name != s.provider || root != dir || !owner.isMainBundleExecutable(dir, exePath) {
+			return ""
+		}
+	}
 	if !strings.HasSuffix(strings.ToLower(dir), ".app") {
 		return ""
 	}
@@ -185,6 +202,9 @@ func (s *axSession) appID() string {
 	return strings.ToLower(id)
 }
 func (s *axSession) sameFocus() bool {
+	if s.provider == "claude" && !s.activeCodeMode(s.codeMode) {
+		return false
+	}
 	e := s.val(s.systemElement, "AXFocusedUIElement")
 	app := s.val(s.systemElement, "AXFocusedApplication")
 	w := s.val(app, "AXFocusedWindow")
@@ -216,6 +236,49 @@ func containsAny(text string, words ...string) bool {
 func recognizedContainer(m string) bool {
 	return containsAny(m, "composerlayoutbody-", "group/composer", "chat-input-container", "chat-composer", "chat composer", "chat-input-part", "interactive-input-part")
 }
+func desktopComposerGroup(m string) bool {
+	return recognizedContainer(m) || containsAny(m, "composer-container", "composer-input", "composer-bar", "agent-composer",
+		"chat-input-box", "chat-input-wrapper", "message-composer", "message-input-container", "code-mode-composer", "prompt-input-container", "聊天输入框")
+}
+
+func (s *axSession) activeCodeMode(el uintptr) bool {
+	if el == 0 || s.yes(el, "AXHidden") {
+		return false
+	}
+	switch s.attr(el, "AXRole") {
+	case "AXRadioButton", "AXTab", "AXButton":
+	default:
+		return false
+	}
+	name := s.attr(el, "AXTitle")
+	if name == "" {
+		name = s.attr(el, "AXDescription")
+	}
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "code", "claude code", "代码", "编程":
+		return s.yes(el, "AXSelected") || s.yes(el, "AXValue") || s.attr(el, "AXValue") == "1"
+	}
+	return false
+}
+
+func (s *axSession) selectedCodeMode() uintptr {
+	todo := []uintptr{s.window}
+	for visited := 0; len(todo) > 0 && visited < 260 && s.ctx.Err() == nil; visited++ {
+		el := todo[0]
+		todo = todo[1:]
+		if s.activeCodeMode(el) {
+			return el
+		}
+		switch s.attr(el, "AXRole") {
+		case "AXTextArea", "AXTextField", "AXStaticText":
+			continue
+		}
+		if children, ok := s.array(s.val(el, "AXChildren"), 128); ok {
+			todo = append(todo, children...)
+		}
+	}
+	return 0
+}
 func supportedEditor(id string) bool {
 	switch id {
 	case "com.openai.codex", "com.openai.chat", "com.microsoft.vscode", "com.microsoft.vscodeinsiders", "com.todesktop.230313mzl4w4u92", "com.google.chrome", "com.microsoft.edgemac", "com.apple.safari", "org.mozilla.firefox", "com.brave.browser", "com.apple.textedit":
@@ -240,10 +303,19 @@ func (s *axSession) inspect(submit bool) (uintptr, result) {
 		return 0, reject(409, "请在 Mac 上点击可编辑的 Agent 输入框。")
 	}
 	id := s.appID()
-	if !supportedEditor(id) {
+	if id == "" || (s.provider == "" && !supportedEditor(id)) {
 		return 0, reject(409, "请切换到受支持的 Agent 聊天输入框。")
 	}
 	editorMeta := s.metadata(s.editor)
+	if s.provider != "" && containsAny(editorMeta, "search", "find-widget", "filename", "搜索", "查找") {
+		return 0, reject(409, "请在 Mac 上点击所选应用的聊天输入框。")
+	}
+	if s.provider == "claude" {
+		s.codeMode = s.selectedCodeMode()
+		if s.codeMode == 0 {
+			return 0, reject(409, "请在 Claude 桌面版选中 Code 页面并点击聊天输入框。")
+		}
+	}
 	chat := containsAny(editorMeta, "chat input", "chat-input", "chat message", "message chatgpt", "prompt-textarea", "chatinput", "跟进", "和 codex 一起", "给 chatgpt", "聊天输入")
 	if id == "com.openai.codex" {
 		chat = chat || containsAny(editorMeta, "pm-editor", "prosemirror")
@@ -264,7 +336,12 @@ func (s *axSession) inspect(submit bool) (uintptr, result) {
 		if role == "AXWindow" || role == "AXWebArea" {
 			break
 		}
-		if el != s.editor && container == 0 && recognizedContainer(m) {
+		if s.provider != "" && container == 0 && depth > 0 && (desktopComposerGroup(m) ||
+			(depth <= 6 && (chat || containsAny(editorMeta, "ask anything", "ask cursor", "aislash-editor-input", "message claude", "ask a follow-up", "输入消息", "输入问题", "描述你的需求")))) {
+			if s.findSendButton(el, true) != 0 {
+				container = el
+			}
+		} else if s.provider == "" && el != s.editor && container == 0 && recognizedContainer(m) {
 			container = el
 		}
 		el = s.val(el, "AXParent")
@@ -272,7 +349,7 @@ func (s *axSession) inspect(submit bool) (uintptr, result) {
 	if !(id == "com.apple.textedit" && !submit) && !chat && container == 0 {
 		return 0, reject(409, "未能确认这是 Agent 聊天输入框。")
 	}
-	if submit && (container == 0 || !(id == "com.openai.codex" || id == "com.microsoft.vscode" || id == "com.microsoft.vscodeinsiders")) {
+	if submit && (container == 0 || !(s.provider != "" || id == "com.openai.codex" || id == "com.microsoft.vscode" || id == "com.microsoft.vscodeinsiders")) {
 		return 0, reject(409, "此输入框未提供可确认的发送区域，请选择只写入草稿。")
 	}
 	return container, result{}
@@ -284,6 +361,9 @@ func (s *axSession) readRange() (axRange, bool) {
 	return r, ok
 }
 func (s *axSession) sendButton(container uintptr) uintptr {
+	return s.findSendButton(container, false)
+}
+func (s *axSession) findSendButton(container uintptr, allowDisabled bool) uintptr {
 	todo := []uintptr{container}
 	var found uintptr
 	var visited int
@@ -300,7 +380,7 @@ func (s *axSession) sendButton(container uintptr) uintptr {
 			if name == "" {
 				name = s.attr(el, "AXDescription")
 			}
-			if sendName(name) && s.yes(el, "AXEnabled") && !s.yes(el, "AXHidden") {
+			if sendName(name) && (allowDisabled || s.yes(el, "AXEnabled")) && !s.yes(el, "AXHidden") {
 				var actions uintptr
 				if s.actionNames(el, &actions) == 0 {
 					names, _ := s.array(s.own(actions), 32)
@@ -349,12 +429,16 @@ func sendName(name string) bool {
 	return false
 }
 func (a *nativeAX) insert(ctx context.Context, prompt string, submit bool) result {
+	return a.insertAgent(ctx, prompt, submit, "")
+}
+
+func (a *nativeAX) insertAgent(ctx context.Context, prompt string, submit bool, provider string) result {
 	if !a.ready() {
 		return reject(409, "请在 Mac 的“隐私与安全性 → 辅助功能”中允许 Vibe 声桥。")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	s := &axSession{nativeAX: a, keys: map[string]uintptr{}, ctx: ctx}
+	s := &axSession{nativeAX: a, keys: map[string]uintptr{}, ctx: ctx, provider: provider}
 	defer s.close()
 	container, err := s.inspect(submit)
 	if err.status != 0 {
@@ -419,6 +503,17 @@ func (a *nativeAX) insert(ctx context.Context, prompt string, submit bool) resul
 		if b != 0 && s.belongsTo(s.editor, container) && s.belongsTo(b, container) && s.yes(b, "AXEnabled") && !s.yes(b, "AXHidden") && contentOK() && s.sameFocus() {
 			if s.press(b, s.key("AXPress")) != 0 {
 				return uncertain
+			}
+			if provider != "" {
+				for retry := 0; retry < 18 && s.ctx.Err() == nil; retry++ {
+					if value, ok := s.text(s.val(s.editor, "AXValue")); ok && strings.Trim(value, "\r\n") == "" {
+						a := success()
+						a.body.Submitted = true
+						return a
+					}
+					time.Sleep(70 * time.Millisecond)
+				}
+				return reject(502, "Mac 已点击发送，未确认草稿清空，请检查原聊天。")
 			}
 			a := success()
 			a.body.Submitted = true

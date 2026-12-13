@@ -18,6 +18,10 @@ const (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv("VOICEBRIDGE_TEST_PROVIDER") == "1" && os.Getenv("VOICEBRIDGE_DESKTOP_FIXTURE") != "" &&
+		(len(os.Args) == 2 && os.Args[1] == "acp" || len(os.Args) == 3 && filepath.Base(os.Args[1]) == "cli-entry.js" && os.Args[2] == "--acp") {
+		os.Exit(runDesktopACPFixture())
+	}
 	if os.Getenv("VOICEBRIDGE_TEST_PROVIDER") == "1" && len(os.Args) > 1 &&
 		filepath.Base(os.Args[1]) == "codebuddy-lite-wb.mjs" {
 		os.Exit(runWorkBuddyGatewayFixture(os.Args[2:]))

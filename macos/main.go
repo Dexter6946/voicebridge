@@ -22,7 +22,6 @@ import (
 	"syscall"
 	"time"
 
-	"voicebridge/agents"
 	"voicebridge/mac/internal/appbundle"
 )
 
@@ -222,7 +221,7 @@ func serve(openBrowser bool) error {
 		defer update.unlock()
 	}
 	if !linuxHost {
-		s.agents = agents.NewWithDesktopPresence(s.agentIsRunning)
+		s.enableDesktopAgents()
 		defer s.agents.Close()
 	}
 	admin, err := listen("127.0.0.1", 43820)

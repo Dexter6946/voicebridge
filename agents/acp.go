@@ -35,6 +35,7 @@ type acpRun struct {
 type acpProvider struct {
 	id              string
 	label           string
+	fixedCwd        string // Desktop clients such as Qwen scope all ACP methods to their current workspace.
 	command         func() (string, []string, []string)
 	resumeMethod    string
 	releaseOnFinish bool
@@ -61,20 +62,51 @@ func acpClientReply(method string) any {
 	return nil
 }
 
+func (b *acpProvider) hasActiveTurn() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, run := range b.runs {
+		if run.state == "running" {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *acpProvider) desktopSession() bool { return b.id == "qwen" }
+
 func (b *acpProvider) connect(ctx context.Context) (*rpcClient, *workBuddyGateway, string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
 		return nil, nil, "任务通道已关闭。"
 	}
+	// A desktop can write to the same saved thread between phone turns.
+	// Agents without session/close must not resume from a stale in-memory
+	// copy. Release only an idle companion, never the user's desktop.
+	if b.desktopSession() && b.rpc.running() && len(b.loaded) != 0 {
+		active := false
+		for _, run := range b.runs {
+			if run.state == "running" {
+				active = true
+				break
+			}
+		}
+		if !active {
+			b.rpc.close()
+		}
+	}
 	if b.rpc.running() {
 		return b.rpc, b.gateway, ""
 	}
 	program, args, env := b.command()
 	if program == "" {
+		if b.id == "qwen" {
+			return nil, nil, "未找到 Qwen Code 桌面版配套的本地会话组件，请检查应用版本。"
+		}
 		return nil, nil, "没有找到支持 ACP 的 " + b.label + "。请在电脑上确认已安装并配置。"
 	}
-	options := rpcOptions{version: "2.0", env: env, onCall: acpClientReply}
+	options := rpcOptions{version: "2.0", env: env, onCall: acpClientReply, directory: b.fixedCwd}
 	var (
 		r       *rpcClient
 		gateway *workBuddyGateway
@@ -89,7 +121,13 @@ func (b *acpProvider) connect(ctx context.Context) (*rpcClient, *workBuddyGatewa
 	if err != nil {
 		return nil, nil, b.label + " 本地连接启动失败，请确认电脑上的客户端可用。"
 	}
-	ready, cancel := context.WithTimeout(ctx, 8*time.Second)
+	handshake := 8 * time.Second
+	if b.id == "qwen" {
+		// The desktop's bundled Node runtime can take over eight seconds
+		// on a cold start. Keep a margin inside the relay's 13s deadline.
+		handshake = 12 * time.Second
+	}
+	ready, cancel := context.WithTimeout(ctx, handshake)
 	defer cancel()
 	var response struct {
 		ProtocolVersion int `json:"protocolVersion"`
@@ -109,6 +147,8 @@ func (b *acpProvider) connect(ctx context.Context) (*rpcClient, *workBuddyGatewa
 	}
 	resumeMethod := ""
 	switch {
+	case b.desktopSession() && response.Capabilities.Session.Resume != nil:
+		resumeMethod = "session/resume"
 	case response.Capabilities.Load:
 		resumeMethod = "session/load"
 	case response.Capabilities.Session.Resume != nil:
@@ -126,9 +166,11 @@ func (b *acpProvider) connect(ctx context.Context) (*rpcClient, *workBuddyGatewa
 	b.newUnsupported = false
 	b.gateway = gateway
 	b.resumeMethod = resumeMethod
-	b.releaseOnFinish = b.id == "deepseek" && response.Capabilities.Session.Close != nil
+	b.releaseOnFinish = (b.id == "deepseek" || b.desktopSession()) && response.Capabilities.Session.Close != nil
 	b.loaded = make(map[string]bool)
-	b.sessions = make(map[string]acpSession)
+	if !b.desktopSession() {
+		b.sessions = make(map[string]acpSession)
+	}
 	return r, gateway, ""
 }
 
@@ -143,7 +185,7 @@ func (b *acpProvider) close() {
 
 func acpStatus(value string) string {
 	switch strings.ToLower(value) {
-	case "active", "running", "inprogress", "working":
+	case "active", "running", "inprogress", "working", "busy":
 		return "savedRunning"
 	case "completed", "finished", "success":
 		return "completed"
@@ -164,7 +206,7 @@ func retiredACPSession(status string) bool {
 	return strings.EqualFold(status, "archived") || strings.EqualFold(status, "deleted")
 }
 
-func readACPSessions(ctx context.Context, r *rpcClient, gateway *workBuddyGateway) ([]acpSession, error) {
+func (b *acpProvider) readSessions(ctx context.Context, r *rpcClient, gateway *workBuddyGateway) ([]acpSession, error) {
 	if gateway != nil {
 		return gateway.sessions(ctx)
 	}
@@ -174,6 +216,9 @@ func readACPSessions(ctx context.Context, r *rpcClient, gateway *workBuddyGatewa
 	for {
 		var page acpPage
 		args := map[string]string{}
+		if b.fixedCwd != "" {
+			args["cwd"] = b.fixedCwd
+		}
 		if cursor != "" {
 			args["cursor"] = cursor
 		}
@@ -184,7 +229,15 @@ func readACPSessions(ctx context.Context, r *rpcClient, gateway *workBuddyGatewa
 			(page.NextCursor != "" && seen[page.NextCursor]) {
 			return nil, fmt.Errorf("invalid ACP session page")
 		}
-		rows = append(rows, page.Sessions...)
+		for _, row := range page.Sessions {
+			if b.fixedCwd != "" && normalizedRoot(row.Cwd) != normalizedRoot(b.fixedCwd) {
+				continue
+			}
+			if b.desktopSession() && (row.ID == "foreground" || !filepath.IsAbs(row.Cwd) || strings.HasPrefix(strings.ReplaceAll(row.Cwd, "\\", "/"), "//")) {
+				continue
+			}
+			rows = append(rows, row)
+		}
 		if page.NextCursor == "" {
 			return rows, nil
 		}
@@ -202,7 +255,7 @@ func (b *acpProvider) list(ctx context.Context, project, cursor, selectedID stri
 	if gateway != nil {
 		source = "saved"
 	}
-	rows, err := readACPSessions(ctx, r, gateway)
+	rows, err := b.readSessions(ctx, r, gateway)
 	if err != nil {
 		return reject(503, "无法读取 "+b.label+" 本地会话列表，请刷新重试。")
 	}
@@ -255,6 +308,16 @@ func (b *acpProvider) list(ctx context.Context, project, cursor, selectedID stri
 	known := map[string]bool{}
 	selected := make([]Task, 0, pageSize)
 	canCreate := project == ""
+	if b.fixedCwd != "" {
+		root := cwdProject(b.fixedCwd)
+		if root.ID != "" {
+			known[root.ID] = true
+			projects = append(projects, root)
+			if root.ID == project {
+				canCreate = true
+			}
+		}
+	}
 	next := ""
 	var anchor int64
 	if current.Page != "" {
@@ -355,7 +418,10 @@ func (b *acpProvider) send(ctx context.Context, _ string, id, text string) (int,
 		}
 	}
 	b.mu.Unlock()
-	fresh, err := readACPSessions(ctx, r, gateway)
+	if b.desktopSession() && (busy || loading >= 4) {
+		return reject(409, b.label+" 任务正在运行，请稍后重试。")
+	}
+	fresh, err := b.readSessions(ctx, r, gateway)
 	if err != nil {
 		return reject(409, "无法核对所选 "+b.label+" 任务，请刷新列表后重试。")
 	}
@@ -376,6 +442,9 @@ func (b *acpProvider) send(ctx context.Context, _ string, id, text string) (int,
 	}
 	if !exists || !filepath.IsAbs(row.Cwd) || current.ID == "" || current.Cwd != row.Cwd {
 		return reject(409, "没有可恢复的 "+b.label+" 任务，请刷新列表后重选。")
+	}
+	if b.desktopSession() && (!localDirectory(row.Cwd) || loaded && !busy) {
+		return reject(409, "桌面工作目录不可用或上一会话尚未释放，请稍后刷新。")
 	}
 	state := acpStatus(current.Status)
 	if busy || loading >= 4 || state == "savedRunning" || state == "waiting" {
@@ -406,7 +475,7 @@ func (b *acpProvider) send(ctx context.Context, _ string, id, text string) (int,
 	return b.prompt(ctx, r, id, text)
 }
 
-// DeepSeek keeps the durable session's writer handle until session/close.
+// Drop our own writer after a turn so a desktop can safely resume the thread.
 func (b *acpProvider) releaseSession(r *rpcClient, id string) {
 	b.mu.Lock()
 	release := b.rpc == r && b.releaseOnFinish
@@ -462,7 +531,7 @@ func (b *acpProvider) prompt(ctx context.Context, r *rpcClient, id, text string)
 	probe, stop := context.WithTimeout(ctx, 120*time.Millisecond)
 	first := r.await(probe, responses)
 	stop()
-	if errors.Is(first.Err, context.DeadlineExceeded) && (ctx.Err() == nil || b.id == "deepseek") {
+	if errors.Is(first.Err, context.DeadlineExceeded) && (ctx.Err() == nil || b.id == "deepseek" || b.desktopSession()) {
 		go func() { defer remove(); finish(r.await(context.Background(), responses)) }()
 		if ctx.Err() != nil {
 			return reject(502, b.label+" 未确认本次投递，请在电脑核对这条聊天。")
@@ -473,7 +542,11 @@ func (b *acpProvider) prompt(ctx context.Context, r *rpcClient, id, text string)
 			return reject(502, b.label+" 未确认本次投递，请在电脑核对这条聊天。")
 		}
 	}
-	return 202, Response{OK: true, Accepted: true, Queued: true}
+	reply := Response{OK: true, Accepted: true, Queued: true}
+	if b.desktopSession() {
+		reply.TaskID = b.id + ":" + id
+	}
+	return 202, reply
 }
 
 func (b *acpProvider) newChat(ctx context.Context, in newChatInput, j *newChatReceipt) (int, Response) {
@@ -503,13 +576,18 @@ func (b *acpProvider) newChat(ctx context.Context, in newChatInput, j *newChatRe
 		return newChatNotStarted(409, b.label+" 正在运行多项任务，请稍后再发送。")
 	}
 	var cwd string
-	if in.ProjectID != "" {
-		rows, err := readACPSessions(ctx, r, gateway)
+	if b.fixedCwd != "" {
+		if in.ProjectID == "" || cwdProject(b.fixedCwd).ID != in.ProjectID || !localDirectory(b.fixedCwd) {
+			return newChatNotStarted(409, b.label+" 桌面工作区已变化，请刷新后重选。")
+		}
+		cwd = b.fixedCwd
+	} else if in.ProjectID != "" {
+		rows, err := b.readSessions(ctx, r, gateway)
 		if err != nil {
 			return newChatNotStarted(409, "无法核对 "+b.label+" 项目，请刷新后重试。")
 		}
 		for _, row := range rows {
-			if cwdProject(row.Cwd).ID == in.ProjectID {
+			if !retiredACPSession(row.Status) && cwdProject(row.Cwd).ID == in.ProjectID {
 				if cwd = availableDirectory([]string{row.Cwd}); cwd != "" {
 					break
 				}
@@ -553,7 +631,7 @@ func (b *acpProvider) newChat(ctx context.Context, in newChatInput, j *newChatRe
 		}
 		return reject(502, b.label+" 未确认新聊天，请核对电脑上的会话列表。")
 	}
-	if !safeTaskID.MatchString(created.ID) {
+	if !safeTaskID.MatchString(created.ID) || (b.desktopSession() && created.ID == "foreground") {
 		return reject(502, b.label+" 未返回新聊天编号，请核对电脑上的会话列表。")
 	}
 	if err := j.track(created.ID); err != nil || (created.Cwd != "" && normalizedRoot(created.Cwd) != normalizedRoot(cwd)) {

@@ -75,15 +75,21 @@ final class ListeningVisual extends View {
     private LinearGradient dotGradient;
     private float waveHeight;
     private boolean animated;
-    private boolean dots, compact, shortViewport;
+    private ListeningEffect effect = ListeningEffect.LIGHT;
+    private ListeningScenes scenes;
+    private boolean preview, compact, shortViewport;
     private long startedAt, stoppedAt, lastFrame, lastLevelAt;
     private float level, smoothed;
     private int surface = SURFACE, shadow = SHADOW, aura = AURA, violet = VIOLET, lilac = LILAC, core = CORE;
     private float hue = 210;
     private boolean ice = true;
 
-    Drawable frameSurface(boolean dots, float hue, boolean ice) {
-        return new RecordSurface(density, dots, tint(SURFACE, hue, ice));
+    boolean usesDots() {
+        return effect == ListeningEffect.DOTS;
+    }
+
+    Drawable frameSurface() {
+        return new RecordSurface(density, usesDots(), surface);
     }
 
     private static final class RecordSurface extends Drawable {
@@ -152,14 +158,19 @@ final class ListeningVisual extends View {
         setVisibility(GONE);
     }
 
-    void setStyle(boolean dots, boolean compact, float hue, boolean ice) {
-        setStyle(dots, compact, false, hue, ice);
+    void showPreview(ListeningEffect effect, float hue, boolean ice) {
+        preview = true;
+        setStyle(effect, false, false, hue, ice);
+        setBackground(frameSurface());
+        setClipToOutline(true);
+        setListening(SystemClock.uptimeMillis());
     }
 
-    void setStyle(boolean dots, boolean compact, boolean shortViewport, float hue, boolean ice) {
-        if (this.dots == dots && this.compact == compact && this.shortViewport == shortViewport
+    void setStyle(ListeningEffect effect, boolean compact, boolean shortViewport, float hue, boolean ice) {
+        if (this.effect == effect && this.compact == compact && this.shortViewport == shortViewport
                 && this.hue == hue && this.ice == ice) return;
-        this.dots = dots;
+        this.effect = effect;
+        scenes = effect == ListeningEffect.LIGHT || usesDots() ? null : new ListeningScenes(hue, ice);
         this.compact = compact;
         this.shortViewport = shortViewport;
         this.hue = hue;
@@ -235,7 +246,7 @@ final class ListeningVisual extends View {
     }
 
     void setListening(long start) {
-        if (start == 0 && dots && animated && startedAt > 0) {
+        if (start == 0 && usesDots() && animated && startedAt > 0) {
             if (stoppedAt == 0) stoppedAt = SystemClock.uptimeMillis();
             invalidate();
             return;
@@ -247,6 +258,7 @@ final class ListeningVisual extends View {
         lastLevelAt = 0;
         level = 0;
         smoothed = 0;
+        if (scenes != null) scenes.reset();
         removeCallbacks(redrawAfterSilence);
         animated = ValueAnimator.areAnimatorsEnabled();
         setVisibility(start == 0 ? GONE : VISIBLE);
@@ -254,7 +266,7 @@ final class ListeningVisual extends View {
     }
 
     void setLevel(float value) {
-        level = value;
+        level = Float.isFinite(value) ? value : 0;
         lastLevelAt = SystemClock.uptimeMillis();
         if (startedAt != 0 && !animated) {
             invalidate();
@@ -293,7 +305,7 @@ final class ListeningVisual extends View {
     }
 
     private void updatePaint() {
-        if (getWidth() <= 0 || getHeight() <= 0 || dots) return;
+        if (getWidth() <= 0 || getHeight() <= 0 || effect != ListeningEffect.LIGHT) return;
         // The content frame is clipped at 2 vp and the label remains on the pocket of unlit surface.
         int textureWidth = Math.min(getWidth(), 384);
         int textureHeight = Math.max(1, Math.round(getHeight() * (float) textureWidth / getWidth()));
@@ -323,7 +335,7 @@ final class ListeningVisual extends View {
     }
 
     private int labelHeight() {
-        return compact ? 46 : 52;
+        return preview ? 0 : compact ? 46 : 52;
     }
 
     @Override
@@ -334,44 +346,58 @@ final class ListeningVisual extends View {
         long time = animated ? now - startedAt : 0;
         long dt = lastFrame == 0 ? FRAME_MS : Math.min(100, now - lastFrame);
         lastFrame = now;
-        float target = now - lastLevelAt < 400 ? level : 0f;
-        if (dots) {
+        float target = preview ? ListeningEffect.previewLevel(time) : now - lastLevelAt < 400 ? level : 0f;
+        if (usesDots()) {
             drawDots(canvas, now, time, dt, stoppedAt == 0 ? target : 0);
-            if (startedAt != 0 && animated && isShown()) postInvalidateDelayed(FRAME_MS);
+            if (startedAt != 0 && animated && isShown() && getWindowVisibility() == VISIBLE) postInvalidateDelayed(FRAME_MS);
             return;
         }
-        if (lightCanvas == null) return;
         double smoothing = animated ? 1 - Math.exp(-dt / (target > smoothed ? 34.0 : 112.0)) : 1;
         smoothed += (target - smoothed) * smoothing;
         float opening = Math.min(1, time / (float) RIPPLE_MS);
         float bloom = animated ? (float) Math.sin(Math.PI * opening) * (1 - opening) : 0;
         float voice = (float) Math.pow(Math.max(0, (smoothed - 0.045f) / 0.955f), 0.70);
         float glow = Math.min(1, voice + bloom * 0.48f);
-        double sweep = time / 875.0;
-        lightCanvas.drawColor(surface, PorterDuff.Mode.SRC);
-        if (layers != null) {
-            for (GlowLayer layer : layers) drawWave(sweep, glow, bloom, layer);
-            drawLightCore(sweep, glow, bloom);
-            lightCanvas.drawRect(0, 0, light.getWidth(), light.getHeight(), fadePaint);
-        }
-
         canvas.save();
         canvas.clipPath(frame);
-        canvas.scale((float) getWidth() / light.getWidth(), (float) getHeight() / light.getHeight());
-        canvas.drawBitmap(light, 0, 0, composite);
+        if (scenes != null) {
+            float height = getHeight() / density - labelHeight();
+            if (height >= 12) {
+                canvas.scale(density, density);
+                canvas.clipRect(0, 0, getWidth() / density, height);
+                scenes.draw(canvas, effect, getWidth() / density, height, time / 1000.0, glow);
+            }
+        } else if (lightCanvas != null) {
+            double sweep = time / 875.0;
+            lightCanvas.drawColor(surface, PorterDuff.Mode.SRC);
+            if (layers != null) {
+                for (GlowLayer layer : layers) drawWave(sweep, glow, bloom, layer);
+                drawLightCore(sweep, glow, bloom);
+                lightCanvas.drawRect(0, 0, light.getWidth(), light.getHeight(), fadePaint);
+            }
+            canvas.scale((float) getWidth() / light.getWidth(), (float) getHeight() / light.getHeight());
+            canvas.drawBitmap(light, 0, 0, composite);
+        }
         canvas.restore();
 
-        stroke(lilac, 1, 0.23f);
-        canvas.drawPath(frame, paint);
-        if (animated) {
-            float length = perimeter.getLength();
-            float position = length * (time % LAP_MS) / LAP_MS;
-            float segment = Math.min(length * 0.15f, 76 * density);
-            traceTrail(position, segment, length);
-            stroke(core, 1.2f, 0.35f + glow * 0.26f);
-            canvas.drawPath(trail, paint);
-            if (isShown() && getWindowVisibility() == VISIBLE) postInvalidateDelayed(FRAME_MS);
+        if (scenes != null) {
+            canvas.save();
+            canvas.scale(density, density);
+            scenes.drawFrame(canvas, effect, getWidth() / density, getHeight() / density, time / 1000.0, glow);
+            canvas.restore();
+        } else {
+            stroke(lilac, 1, 0.23f);
+            canvas.drawPath(frame, paint);
+            if (animated) {
+                float length = perimeter.getLength();
+                float position = length * (time % LAP_MS) / LAP_MS;
+                float segment = Math.min(length * 0.15f, 76 * density);
+                traceTrail(position, segment, length);
+                stroke(core, 1.2f, 0.35f + glow * 0.26f);
+                canvas.drawPath(trail, paint);
+            }
         }
+        if (animated && isShown() && getWindowVisibility() == VISIBLE) postInvalidateDelayed(FRAME_MS);
     }
 
     private void stroke(int color, float width, float alpha) {
@@ -460,7 +486,8 @@ final class ListeningVisual extends View {
         int save = canvas.save();
         canvas.clipPath(frame);
         if (stoppedAt == 0) canvas.drawRect(bounds, dotBackground);
-        canvas.translate(0, getHeight() - (height + labelHeight()) * density);
+        canvas.translate(0, preview ? (getHeight() - height * density) / 2 :
+                getHeight() - (height + labelHeight()) * density);
         canvas.scale(density, density);
         dotOffset.setTranslate((float) (-(elapsed * .14 % 1) * width), 0);
         dotGradient.setLocalMatrix(dotOffset);

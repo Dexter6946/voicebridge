@@ -2,6 +2,7 @@ package com.yuyin.voicebridge;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ResolveInfo;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
@@ -10,6 +11,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.speech.RecognitionListener;
+import android.speech.RecognitionService;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 
@@ -18,6 +20,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 final class VoiceCapture {
+    private static final String HUAWEI_PLACEHOLDER =
+            "com.huawei.vassistant.voiceui.service.FakeRecognitionService";
+
     interface Listener {
         void started();
 
@@ -52,17 +57,27 @@ final class VoiceCapture {
         this.listener = listener;
     }
 
+    private static boolean onDeviceAvailable(Context context) {
+        return Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context);
+    }
+
     static boolean available(Context context) {
-        return (Build.VERSION.SDK_INT >= 31
-                        && SpeechRecognizer.isOnDeviceRecognitionAvailable(context))
-                || SpeechRecognizer.isRecognitionAvailable(context);
+        if (onDeviceAvailable(context)) return true;
+        // Some Huawei builds advertise only this placeholder. It accepts startListening
+        // without sending any callbacks, including onReadyForSpeech and onError.
+        Intent intent = new Intent(RecognitionService.SERVICE_INTERFACE);
+        for (ResolveInfo provider : context.getPackageManager().queryIntentServices(intent, 0)) {
+            if (provider.serviceInfo != null && !HUAWEI_PLACEHOLDER.equals(provider.serviceInfo.name)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     void startPhone() {
         try {
             speech =
-                    Build.VERSION.SDK_INT >= 31
-                                    && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+                    onDeviceAvailable(context)
                             ? SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
                             : SpeechRecognizer.createSpeechRecognizer(context);
             speech.setRecognitionListener(

@@ -71,6 +71,7 @@ type Response struct {
 	Projects           []Project   `json:"projects,omitzero"`
 	NextCursor         string      `json:"nextCursor,omitempty"`
 	Source             string      `json:"source,omitempty"`
+	WindowNote         string      `json:"windowNote,omitempty"`
 	Accepted           bool        `json:"accepted,omitempty"`
 	Queued             bool        `json:"queued,omitempty"`
 	CanCreateChat      bool        `json:"canCreateChat,omitempty"`

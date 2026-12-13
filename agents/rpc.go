@@ -35,11 +35,12 @@ type rpcIncoming struct {
 }
 
 type rpcOptions struct {
-	version string
-	env     []string
-	onCall  func(string) any
-	onEvent func(*rpcClient, string, json.RawMessage)
-	onLog   func([]byte)
+	version   string
+	directory string
+	env       []string
+	onCall    func(string) any
+	onEvent   func(*rpcClient, string, json.RawMessage)
+	onLog     func([]byte)
 }
 
 type rpcClient struct {
@@ -59,6 +60,7 @@ type rpcClient struct {
 
 func startRPC(program string, args []string, options rpcOptions) (*rpcClient, error) {
 	cmd := exec.Command(program, args...)
+	cmd.Dir = options.directory
 	prepareProcess(cmd)
 	if len(options.env) != 0 {
 		cmd.Env = append(os.Environ(), options.env...)

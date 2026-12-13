@@ -1,5 +1,6 @@
 package com.yuyin.voicebridge;
 
+import android.annotation.TargetApi;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -42,7 +43,7 @@ final class HarmonyBackdrop extends View {
         super(context);
         density = getResources().getDisplayMetrics().density;
         diffusion = tintOnly ? null : BitmapFactory.decodeResource(getResources(), R.drawable.glass_diffusion);
-        blur = tintOnly && Build.VERSION.SDK_INT >= 31 ? new EdgeBlur(16 * density) : null;
+        blur = tintOnly && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? new EdgeBlur(16 * density) : null;
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
@@ -168,6 +169,7 @@ final class HarmonyBackdrop extends View {
     }
 
     /** Both edge strips sample the live page; the gesture viewport remains clear. */
+    @TargetApi(Build.VERSION_CODES.S)
     private static final class EdgeBlur {
         private final RenderNode scene = new RenderNode("Atmosphere source");
         private final RenderNode soft = new RenderNode("Atmosphere soft focus");

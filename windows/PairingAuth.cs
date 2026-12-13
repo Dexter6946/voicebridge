@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Security.Cryptography;
 
 namespace VoiceBridge
@@ -16,6 +17,7 @@ namespace VoiceBridge
         readonly LinkedList<Peer> verified = new LinkedList<Peer>();
         readonly Func<long> nowMilliseconds;
         internal readonly string Code;
+        internal bool IsPersisted { get; }
 
         sealed class Peer
         {
@@ -23,11 +25,32 @@ namespace VoiceBridge
             internal long LastVerified;
         }
 
-        internal PairingAuth(Func<long> nowMilliseconds = null)
+        internal PairingAuth(Func<long> nowMilliseconds = null) : this(CreateCode(), nowMilliseconds) { }
+
+        PairingAuth(string code, Func<long> nowMilliseconds, bool isPersisted = false)
         {
             var clock = Stopwatch.StartNew();
             this.nowMilliseconds = nowMilliseconds ?? (() => clock.ElapsedMilliseconds);
-            using (var rng = RandomNumberGenerator.Create()) Code = GenerateCode(rng);
+            Code = code;
+            IsPersisted = isPersisted;
+        }
+
+        internal static PairingAuth ForCurrentUser()
+        {
+            string folder = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            return String.IsNullOrEmpty(folder) ? new PairingAuth() :
+                ForProfile(Path.Combine(folder, "VibeVoidge", "Receiver"));
+        }
+
+        internal static PairingAuth ForProfile(string profileDirectory)
+        {
+            string code = PairingCodeStore.TryLoadOrCreate(Path.Combine(profileDirectory, "pairing.dat"), CreateCode);
+            return code == null ? new PairingAuth() : new PairingAuth(code, null, true);
+        }
+
+        static string CreateCode()
+        {
+            using (var rng = RandomNumberGenerator.Create()) return GenerateCode(rng);
         }
 
         internal static string GenerateCode(RandomNumberGenerator rng)

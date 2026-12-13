@@ -3,6 +3,12 @@
     <item type="id" name="dictationHoldMode" />
     <item type="id" name="lightWaveEffect" />
     <item type="id" name="dotWaveEffect" />
+    <item type="id" name="listeningEffectDisclosure" />
+    <item type="id" name="listeningEffectPreview" />
+    <item type="id" name="pulseEffect" />
+    <item type="id" name="catsEffect" />
+    <item type="id" name="silkEffect" />
+    <item type="id" name="rocketEffect" />
     <item type="id" name="themePicker" />
     <item type="id" name="hueWheel" />
     <item type="id" name="hueDecrease" />
@@ -13,6 +19,14 @@
     <item type="id" name="agentToggleWorkBuddy" />
     <item type="id" name="agentToggleDeepSeek" />
     <item type="id" name="agentToggleZCode" />
+    <item type="id" name="agentToggleClaude" />
+    <item type="id" name="agentToggleCursor" />
+    <item type="id" name="agentToggleOpenCode" />
+    <item type="id" name="agentToggleTrae" />
+    <item type="id" name="agentToggleAntigravity" />
+    <item type="id" name="agentToggleKimi" />
+    <item type="id" name="agentToggleQwen" />
+    <item type="id" name="agentToggleDoubaoWork" />
     <item type="id" name="openFaq" />
     <item type="id" name="openAbout" />
     <item type="id" name="aboutAppIcon" />

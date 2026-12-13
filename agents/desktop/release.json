@@ -1,0 +1,4 @@
+{
+  "windows": ["codex", "workbuddy", "deepseek", "zcode", "claude", "opencode", "kimi", "qwen", "trae", "doubaowork"],
+  "darwin": ["codex", "workbuddy", "deepseek", "zcode"]
+}

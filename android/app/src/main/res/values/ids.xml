@@ -8,6 +8,14 @@
     <item type="id" name="tasksWorkBuddy" />
     <item type="id" name="tasksDeepSeek" />
     <item type="id" name="tasksZCode" />
+    <item type="id" name="tasksClaude" />
+    <item type="id" name="tasksCursor" />
+    <item type="id" name="tasksOpenCode" />
+    <item type="id" name="tasksTrae" />
+    <item type="id" name="tasksAntigravity" />
+    <item type="id" name="tasksKimi" />
+    <item type="id" name="tasksQwen" />
+    <item type="id" name="tasksDoubaoWork" />
     <item type="id" name="tasksRecent" />
     <item type="id" name="tasksProjects" />
     <item type="id" name="taskProjectRow" />

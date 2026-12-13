@@ -54,22 +54,33 @@ func openDesktop() (target desktop, err error) {
 }
 
 func (a *nativeAX) runningAgents() []string {
+	found := a.desktopRoots()
+	running := []string{}
+	for _, app := range desktopAgentBundles {
+		if found[app.provider] != "" {
+			running = append(running, app.provider)
+			delete(found, app.provider)
+		}
+	}
+	return running
+}
+
+func (a *nativeAX) desktopRoots() map[string]string {
 	const (
 		procUIDOnly = 4 // libproc's PROC_UID_ONLY lists only this user's processes.
 		pidBytes    = 4 // Darwin pid_t is int32.
 	)
-	running := []string{}
+	found := make(map[string]string, len(desktopAgentBundles))
 	uid := uint32(os.Geteuid())
 	size := a.listPIDs(procUIDOnly, uid, nil, 0)
 	if size <= 0 {
-		return running
+		return found
 	}
 	pids := make([]int32, size/pidBytes+64)
 	size = a.listPIDs(procUIDOnly, uid, &pids[0], int32(len(pids))*pidBytes)
 	if size <= 0 || size > int32(len(pids))*pidBytes {
-		return running
+		return found
 	}
-	found := make(map[string]bool, len(desktopAgentBundles))
 	var buf [4096]byte
 	for _, pid := range pids[:size/pidBytes] {
 		if pid <= 0 {
@@ -81,19 +92,15 @@ func (a *nativeAX) runningAgents() []string {
 		}
 		executable := strings.TrimRight(string(buf[:n]), "\x00")
 		provider, bundle := desktopAgentBundle(executable)
-		if provider != "" && !found[provider] && a.isMainBundleExecutable(bundle, executable) {
-			found[provider] = true
-			if len(found) == len(desktopAgentBundles) {
-				break
+		if provider != "" && a.isMainBundleExecutable(bundle, executable) {
+			if prior, exists := found[provider]; exists && prior != bundle {
+				found[provider] = ""
+			} else {
+				found[provider] = bundle
 			}
 		}
 	}
-	for _, app := range desktopAgentBundles {
-		if found[app.provider] {
-			running = append(running, app.provider)
-		}
-	}
-	return running
+	return found
 }
 
 func (a *nativeAX) isMainBundleExecutable(bundle, executable string) bool {

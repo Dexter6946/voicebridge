@@ -8,49 +8,76 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("0.2.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.2.1.0")]
+[assembly: System.Reflection.AssemblyTitle("Vibe 声桥")]
+[assembly: System.Reflection.AssemblyProduct("VibeVoidge")]
+[assembly: System.Reflection.AssemblyVersion("0.2.36.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.2.36.0")]
 
 namespace VoiceBridge
 {
     internal sealed class MainWindow : Form
     {
+        const string AppName = "Vibe 声桥";
+        static readonly Version ReceiverVersion = typeof(MainWindow).Assembly.GetName().Version;
+        static readonly Color PhoneConnectedColor = Color.FromArgb(21, 108, 67);
+        readonly Icon appIcon = new Icon(typeof(MainWindow), "App.ico");
         readonly IceCanvas canvas = new IceCanvas();
-        readonly IceCard connections = new IceCard();
-        readonly Panel portOptions = new Panel();
-        readonly IceButton portDisclosure = new IceButton { Expanded = false };
         readonly ComboBox addresses = new IceSelector();
         readonly TextBox code = new TextBox();
         readonly Label status = new Label();
-        readonly Label bluetoothStatus = new Label();
-        readonly ComboBox serialPorts = new IceSelector { EmptyLabel = "选择串口" };
-        readonly Button refreshPorts = new IceButton(), togglePort = new IceButton();
-        readonly Label serialStatus = new Label();
-        bool portsExpanded;
+        readonly Label phoneConnection = new Label();
+        readonly Label updateStatus = new Label();
+        readonly WindowsUpdater updater;
         readonly ToolTip tips = new ToolTip();
         readonly Timer copyReset = new Timer { Interval = 1600 };
+        readonly Timer phoneRefresh = new Timer { Interval = 1000 };
         readonly Button copyCode, copyAddress;
         Receiver receiver;
-        BluetoothService bluetooth;
-        NearLinkPort nearLink;
 
         [STAThread]
-        static void Main()
+        static void Main(string[] args)
         {
+            if (WindowsUpdater.TryRunInstaller(args)) return;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainWindow());
+            try
+            {
+                if (WindowsUpdater.DeferStartupForInstallation()) return;
+            }
+            catch (Exception error)
+            {
+                WindowsUpdater.Log(error);
+                MessageBox.Show("接收端更新恢复未完成。请稍后重试。若重复出现，请重新下载并完整解压接收端。",
+                    AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            using (var instance = new ReceiverInstance())
+            {
+                if (!instance.Primary) return;
+                using (var window = new MainWindow())
+                {
+                    window.Shown += (s, e) => instance.OnOpen(() => window.RunOnUi(() =>
+                    {
+                        if (!window.Visible) window.Show();
+                        if (window.WindowState == FormWindowState.Minimized) window.WindowState = FormWindowState.Normal;
+                        window.Activate();
+                    }));
+                    Application.Run(window);
+                }
+            }
         }
 
         public MainWindow()
         {
-            Text = "鸿蒙语音输入 · 电脑接收端";
+            Text = AppName + " · 电脑接收端 · v" + ReceiverVersion.ToString(3);
+            updater = new WindowsUpdater(ReceiverVersion, text => RunOnUi(() => SetUpdateStatus(text)));
+            Icon = appIcon;
             Font = new Font("Microsoft YaHei UI", 10);
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
             BackColor = Color.FromArgb(18, 53, 84);
             ForeColor = Ice.Ink;
-            ClientSize = new Size(528, 480);
+            ClientSize = new Size(528, 369);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -58,15 +85,25 @@ namespace VoiceBridge
             Controls.Add(canvas);
 
             AddIcon(canvas, LinkGlyph.Sound, 29, 23, 46);
-            var title = AddLabel(canvas, "电脑接收端", 88, 18, 390, 53);
+            var title = AddLabel(canvas, AppName, 88, 18, 218, 53);
             title.Font = new Font(Font.FontFamily, 23, FontStyle.Bold);
             title.ForeColor = Ice.Snow;
+            var connectionBadge = new IceCard { Bounds = new Rectangle(322, 28, 182, 34), TabStop = false };
+            canvas.Controls.Add(connectionBadge);
+            phoneConnection.Name = "PhoneConnectionStatus";
+            phoneConnection.SetBounds(10, 0, 160, 30);
+            phoneConnection.BackColor = Color.Transparent;
+            phoneConnection.TextAlign = ContentAlignment.MiddleCenter;
+            phoneConnection.AutoEllipsis = true;
+            connectionBadge.Controls.Add(phoneConnection);
+            RefreshPhoneConnection();
 
             var pairing = new IceCard { Bounds = new Rectangle(24, 85, 480, 108), TabIndex = 0 };
             canvas.Controls.Add(pairing);
-            var heading = AddLabel(pairing, "配对码", 20, 11, 240, 27);
+            var heading = AddLabel(pairing, "六位配对码 · 填到手机「电脑连接」", 20, 11, 420, 27);
             heading.ForeColor = Ice.Muted;
             code.AccessibleName = "配对码";
+            code.AccessibleDescription = "在手机的「电脑连接」页输入这六位数字。";
             code.SetBounds(20, 41, 318, 51);
             code.BorderStyle = BorderStyle.None;
             code.Font = new Font("Consolas", 27, FontStyle.Bold);
@@ -78,66 +115,34 @@ namespace VoiceBridge
             copyCode = AddCopyButton(pairing, "复制配对码", 365, 34, true);
             copyCode.Click += (s, e) => Copy(copyCode, code.Text);
 
-            connections.SetBounds(24, 205, 480, 212);
-            connections.TabIndex = 1;
-            canvas.Controls.Add(connections);
-            AddTransport(LinkGlyph.Wifi, "Wi-Fi", 16);
+            var wifi = new IceCard { Bounds = new Rectangle(24, 205, 480, 74), TabIndex = 1 };
+            canvas.Controls.Add(wifi);
+            AddIcon(wifi, LinkGlyph.Wifi, 18, 19, 36);
+            AddLabel(wifi, "Wi-Fi", 64, 16, 61, 42).Font = new Font(Font.FontFamily, 11, FontStyle.Bold);
             addresses.AccessibleName = "Wi-Fi 电脑地址";
             addresses.SetBounds(125, 20, 238, 32);
             addresses.TabIndex = 0;
             addresses.AccessibleDescription = "选择手机所在的可信局域网地址。";
             tips.SetToolTip(addresses, addresses.AccessibleDescription);
-            connections.Controls.Add(addresses);
-            copyAddress = AddCopyButton(connections, "复制 Wi-Fi 地址", 374, 17, false);
+            wifi.Controls.Add(addresses);
+            copyAddress = AddCopyButton(wifi, "复制 Wi-Fi 地址", 374, 17, false);
             copyAddress.Click += (s, e) => Copy(copyAddress, addresses.SelectedItem as string);
 
-            AddSeparator(71);
-            AddTransport(LinkGlyph.Bluetooth, "蓝牙", 81);
-            bluetoothStatus.SetBounds(125, 76, 329, 56);
-            ConfigureStatus(bluetoothStatus);
-            SetBluetooth("正在检查…", 0);
-            connections.Controls.Add(bluetoothStatus);
-
-            AddSeparator(136);
-            AddTransport(LinkGlyph.NearLink, "星闪", 146);
-            serialStatus.SetBounds(125, 141, 241, 56);
-            ConfigureStatus(serialStatus);
-            connections.Controls.Add(serialStatus);
-            portDisclosure.Text = "设置";
-            portDisclosure.AccessibleName = "展开星闪设置";
-            portDisclosure.SetBounds(374, 147, 80, 42);
-            portDisclosure.TabIndex = 2;
-            portDisclosure.Click += (s, e) => SetPortsExpanded(!portsExpanded);
-            connections.Controls.Add(portDisclosure);
-
-            portOptions.SetBounds(18, 201, 438, 58);
-            portOptions.BackColor = Color.Transparent;
-            portOptions.TabIndex = 3;
-            portOptions.Visible = false;
-            connections.Controls.Add(portOptions);
-            serialPorts.AccessibleName = "WS53 星闪数据串口";
-            serialPorts.SetBounds(46, 8, 210, 32);
-            serialPorts.SelectionChangeCommitted += (s, e) => togglePort.Enabled = receiver != null && serialPorts.SelectedIndex >= 0;
-            portOptions.Controls.Add(serialPorts);
-            refreshPorts.Text = "刷新";
-            refreshPorts.AccessibleName = "刷新星闪串口列表";
-            refreshPorts.SetBounds(264, 4, 80, 42);
-            refreshPorts.TabIndex = 1;
-            refreshPorts.Click += (s, e) => RefreshPorts();
-            portOptions.Controls.Add(refreshPorts);
-            togglePort.Text = "开启";
-            togglePort.Enabled = false;
-            togglePort.AccessibleName = "开启星闪串口";
-            togglePort.SetBounds(355, 4, 80, 42);
-            togglePort.TabIndex = 2;
-            togglePort.Click += (s, e) => TogglePort();
-            portOptions.Controls.Add(togglePort);
-
-            status.SetBounds(33, 423, 462, 48);
-            ConfigureStatus(status);
+            status.SetBounds(33, 285, 462, 48);
+            status.BackColor = Color.Transparent;
+            status.TextAlign = ContentAlignment.MiddleLeft;
+            status.AutoEllipsis = true;
             status.ForeColor = Ice.Snow;
             SetReceiverStatus("正在启动…");
             canvas.Controls.Add(status);
+            updateStatus.Name = "UpdateStatus";
+            updateStatus.SetBounds(33, 331, 462, 30);
+            updateStatus.BackColor = Color.Transparent;
+            updateStatus.ForeColor = Ice.Snow;
+            updateStatus.TextAlign = ContentAlignment.MiddleLeft;
+            updateStatus.AutoEllipsis = true;
+            updateStatus.Visible = false;
+            canvas.Controls.Add(updateStatus);
             ActiveControl = copyCode;
 
             copyReset.Tick += (s, e) =>
@@ -145,19 +150,24 @@ namespace VoiceBridge
                 copyReset.Stop();
                 copyCode.Text = copyAddress.Text = "复制";
             };
+            phoneRefresh.Tick += (s, e) => RefreshPhoneConnection();
             Shown += (s, e) => StartReceiver();
             FormClosed += (s, e) =>
             {
-                if (nearLink != null) nearLink.Dispose();
-                if (bluetooth != null) bluetooth.Dispose();
-                if (receiver != null) receiver.Dispose();
+                try { if (receiver != null) receiver.Dispose(); }
+                finally
+                {
+                    updater.Stop(e.CloseReason == CloseReason.UserClosing ||
+                        e.CloseReason == CloseReason.ApplicationExitCall);
+                }
             };
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { copyReset.Dispose(); tips.Dispose(); }
+            if (disposing) { copyReset.Dispose(); phoneRefresh.Dispose(); tips.Dispose(); }
             base.Dispose(disposing);
+            if (disposing) appIcon.Dispose();
         }
 
         [DllImport("dwmapi.dll")]
@@ -187,25 +197,6 @@ namespace VoiceBridge
             parent.Controls.Add(new TransportIcon(glyph) { Bounds = new Rectangle(x, y, size, size) });
         }
 
-        void AddTransport(LinkGlyph glyph, string name, int y)
-        {
-            AddIcon(connections, glyph, 18, y + 3, 36);
-            AddLabel(connections, name, 64, y, 61, 42).Font = new Font(Font.FontFamily, 11, FontStyle.Bold);
-        }
-
-        void AddSeparator(int y)
-        {
-            connections.Controls.Add(new Panel { Bounds = new Rectangle(64, y, 390, 1), BackColor = Color.FromArgb(186, 211, 230) });
-        }
-
-        static void ConfigureStatus(Label label)
-        {
-            label.BackColor = Color.Transparent;
-            label.TextAlign = ContentAlignment.MiddleLeft;
-            label.ForeColor = Ice.Muted;
-            label.AutoEllipsis = true;
-        }
-
         Button AddCopyButton(Control parent, string name, int x, int y, bool primary)
         {
             var button = new IceButton { Text = "复制", Primary = primary, AccessibleName = name, TabIndex = 1,
@@ -215,111 +206,38 @@ namespace VoiceBridge
             return button;
         }
 
-        void SetPortsExpanded(bool expanded)
-        {
-            if (portsExpanded == expanded) return;
-            portsExpanded = expanded;
-            int delta = (int)Math.Round(58.0 * ClientSize.Width / 528) * (expanded ? 1 : -1);
-            SuspendLayout();
-            if (!expanded) portOptions.Visible = false;
-            ClientSize = new Size(ClientSize.Width, ClientSize.Height + delta);
-            connections.Height += delta;
-            status.Top += delta;
-            portDisclosure.Expanded = expanded;
-            portDisclosure.Text = expanded ? "收起" : "设置";
-            portDisclosure.AccessibleName = expanded ? "收起星闪设置" : "展开星闪设置";
-            if (expanded)
-            {
-                portOptions.Visible = true;
-                if (nearLink == null) RefreshPorts();
-            }
-            ResumeLayout(true);
-            // Keep the newly revealed controls reachable if the user has placed
-            // the compact window near the bottom of their monitor.
-            if (expanded && Visible)
-            {
-                var work = Screen.FromControl(this).WorkingArea;
-                if (Bottom > work.Bottom) Top = Math.Max(work.Top, work.Bottom - Height);
-            }
-        }
-
         void StartReceiver()
         {
             try
             {
-                receiver = new Receiver(text => RunOnUi(() => SetReceiverStatus(text)), TextInsertion.Insert);
-                RefreshPorts();
+                var pairing = PairingAuth.ForCurrentUser();
+                receiver = new Receiver(text => RunOnUi(() => SetReceiverStatus(text)), TextInsertion.Insert,
+                    pairing: pairing)
+                {
+                    OpenCodexChat = id => RunOnUi(() => OpenNewCodexChat(id)),
+                    ReadCompletion = CompletionOcr.IsInstalled ? (Func<CompletionHint>)ChatCompletion.Read : null,
+                    AcceptCompletion = ChatCompletion.Accept,
+                    SubmitCompletion = ChatCompletion.Submit
+                };
                 code.Text = receiver.Code;
-                bluetooth = new BluetoothService(receiver.HandleConnection, (name, channel) => RunOnUi(() => SetBluetooth(name, channel)));
                 foreach (var ip in Addresses()) addresses.Items.Add("http://" + ip + ":" + receiver.Port);
                 if (addresses.Items.Count == 0)
                 {
                     addresses.Items.Add("http://127.0.0.1:" + receiver.Port);
                     SetReceiverStatus("Wi-Fi 暂无局域网地址，请联网后重新打开。");
                 }
-                else SetReceiverStatus("等待手机连接");
+                else SetReceiverStatus("接收端已就绪");
                 addresses.SelectedIndex = 0;
+                phoneRefresh.Start();
+                if (pairing.IsPersisted) updater.Start();
+                else SetUpdateStatus("无法保存手机配对，自动更新已暂停。");
             }
             catch (Exception e)
             {
                 copyCode.Enabled = !String.IsNullOrEmpty(code.Text);
                 copyAddress.Enabled = addresses.Items.Count > 0;
-                if (bluetooth == null) SetBluetooth("未启动", 0);
                 SetReceiverStatus("启动失败：" + e.Message + " 请重新打开接收端。");
             }
-        }
-
-        void RefreshPorts()
-        {
-            string selected = serialPorts.SelectedItem as string;
-            serialPorts.Items.Clear();
-            try
-            {
-                serialPorts.Items.AddRange(NearLinkPort.Ports());
-                if (selected != null && serialPorts.Items.Contains(selected)) serialPorts.SelectedItem = selected;
-                SetSerialStatus(serialPorts.Items.Count > 0 ? "选择 WS53 的 UART1 数据串口" : "接入 WS53 数据串口后刷新");
-            }
-            catch (Exception) { SetSerialStatus("无法读取串口列表，请检查设备管理器后刷新。"); }
-            serialPorts.Enabled = serialPorts.Items.Count != 0;
-            togglePort.Enabled = receiver != null && serialPorts.SelectedIndex >= 0;
-        }
-
-        void TogglePort()
-        {
-            if (nearLink != null)
-            {
-                togglePort.Enabled = false;
-                SetSerialStatus("正在关闭串口…");
-                nearLink.Dispose();
-                return;
-            }
-            string selected = serialPorts.SelectedItem as string;
-            if (selected == null || receiver == null) return;
-            serialPorts.Enabled = refreshPorts.Enabled = false;
-            togglePort.Text = "关闭";
-            togglePort.AccessibleName = "关闭星闪串口";
-            SetSerialStatus("正在打开 " + selected);
-            nearLink = new NearLinkPort(selected, receiver, (source, closed, message) => RunOnUi(() =>
-            {
-                if (nearLink != source) return;
-                if (closed)
-                {
-                    nearLink = null;
-                    serialPorts.Enabled = refreshPorts.Enabled = true;
-                    togglePort.Text = "开启";
-                    togglePort.AccessibleName = "开启星闪串口";
-                    RefreshPorts();
-                }
-                SetSerialStatus(message);
-            }));
-            nearLink.Start();
-        }
-
-        void SetSerialStatus(string message)
-        {
-            serialStatus.Text = message;
-            serialStatus.AccessibleName = "星闪：" + message;
-            tips.SetToolTip(serialStatus, message);
         }
 
         static IEnumerable<IPAddress> Addresses()
@@ -349,14 +267,21 @@ namespace VoiceBridge
             catch (System.Runtime.InteropServices.ExternalException) { SetReceiverStatus("剪贴板正忙，请再次复制。"); }
         }
 
-        void SetBluetooth(string name, uint channel)
+        void OpenNewCodexChat(Guid id)
         {
-            bluetoothStatus.Text = channel > 0 ? name + " · 可连接" : name;
-            bluetoothStatus.ForeColor = channel > 0 ? Ice.Ink : Ice.Muted;
-            bluetoothStatus.AccessibleName = "蓝牙：" + bluetoothStatus.Text;
-            string detail = channel > 0 ? "RFCOMM 通道 " + channel : name;
-            bluetoothStatus.AccessibleDescription = detail;
-            tips.SetToolTip(bluetoothStatus, detail);
+            try
+            {
+                using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("codex://threads/" + id.ToString("D"))
+                    { UseShellExecute = true })) { }
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                SetReceiverStatus("已新建 Codex 聊天。请从 Codex 的最近聊天打开。");
+            }
+            catch (InvalidOperationException)
+            {
+                SetReceiverStatus("已新建 Codex 聊天。请从 Codex 的最近聊天打开。");
+            }
         }
 
         void SetReceiverStatus(string message)
@@ -364,6 +289,25 @@ namespace VoiceBridge
             status.Text = message;
             status.AccessibleName = "接收状态：" + message;
             tips.SetToolTip(status, message);
+        }
+
+        void SetUpdateStatus(string message)
+        {
+            updateStatus.Text = message;
+            updateStatus.AccessibleName = message;
+            updateStatus.Visible = !String.IsNullOrEmpty(message);
+            tips.SetToolTip(updateStatus, message);
+        }
+
+        void RefreshPhoneConnection()
+        {
+            bool connected = receiver != null && receiver.PhoneConnected;
+            string message = connected ? "手机已连接" : "手机未连接";
+            if (phoneConnection.Text == message) return;
+            phoneConnection.Text = message;
+            phoneConnection.ForeColor = connected ? PhoneConnectedColor : Ice.Muted;
+            phoneConnection.AccessibleName = message;
+            tips.SetToolTip(phoneConnection, connected ? "已收到手机的连接确认。" : "打开手机上的声桥并连接这台电脑。");
         }
 
         void RunOnUi(Action update)
